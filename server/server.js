@@ -19,6 +19,8 @@ try {
 
 const PORT = Number(process.env.PORT) || 8091;
 const CDP_PORT = 9222;
+let systemStats = null;
+const systemHistory = [];
 const HOME_ID = process.env.GOOGLE_HOME_ID || 'YOUR_HOME_ID';
 const GRID_URL = `https://home.google.com/home/${HOME_ID}/cameras/grid`;
 const HUB_MAX_URL = `https://home.google.com/home/${HOME_ID}/cameras/list/${process.env.HUB_MAX_ID || 'YOUR_HUB_MAX_ID'}`;
@@ -1071,8 +1073,6 @@ async function refreshThermostatCache() {
     setGridCapturePaused(false);
   }
 }
-let systemStats = null;
-const systemHistory = [];
 let prevCpuTimes = os.cpus().map((c) => ({ ...c.times }));
 
 function getCpuPercent() {
