@@ -239,7 +239,7 @@ let camIdleStopTimer = null;
 let camEdgeStarting = false;
 
 function ensureCameraEdgeRunning() {
-  if (process.platform !== 'win32' || cdpConnected || camEdgeStarting) return;
+  if (process.platform !== 'win32' || cdpConnected || cdpWs || camEdgeStarting) return;
   camEdgeStarting = true;
   const psCmd = `
     $running = Get-NetTCPConnection -LocalPort 9222 -State Listen -ErrorAction SilentlyContinue
@@ -248,7 +248,7 @@ function ensureCameraEdgeRunning() {
         "--headless=new","--disable-gpu","--remote-debugging-port=9222","--remote-allow-origins=*",
         "--remote-debugging-address=0.0.0.0","--window-size=1280,1800","--mute-audio",
         "--disable-extensions","--disable-sync","--disable-background-networking",
-        "--js-flags=--max-old-space-size=512","--disable-background-timer-throttling",
+        "--disable-background-timer-throttling",
         "--disable-backgrounding-occluded-windows","--disable-renderer-backgrounding",
         "--user-data-dir=C:\\Camera-Dashboard\\edge-data","--no-first-run","--no-default-browser-check",
         "--autoplay-policy=no-user-gesture-required","${GRID_URL}"
@@ -449,7 +449,7 @@ const INJECT_SCRIPT_GRID = `
 
   window.__camIntervals.push(setInterval(scanCameras, 2000));
   window.__camIntervals.push(setInterval(autoKeepAlive, 5000));
-  window.__camIntervals.push(setInterval(captureLoop, 250));
+  window.__camIntervals.push(setInterval(captureLoop, 100));
   scanCameras();
   return 'installed-grid';
 })();
