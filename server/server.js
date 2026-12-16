@@ -676,10 +676,11 @@ function getSmartThingsToken() {
     if (!fs.existsSync(p)) continue;
     try {
       const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
-      const entry = raw['default:api.smartthings.com'] || raw.default || Object.values(raw)[0];
-      if (!entry || !entry.accessToken) continue;
-      const exp = entry.expires ? Date.parse(entry.expires) : 0;
-      if (!best || exp > best.exp) best = { token: entry.accessToken, exp };
+      for (const entry of Object.values(raw)) {
+        if (!entry || !entry.accessToken) continue;
+        const exp = entry.expires ? Date.parse(entry.expires) : 0;
+        if (!best || exp > best.exp) best = { token: entry.accessToken, exp };
+      }
     } catch {}
   }
   if (!best) throw new Error('Missing SmartThings accessToken');
