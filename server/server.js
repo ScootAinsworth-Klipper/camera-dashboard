@@ -535,6 +535,7 @@ const INJECT_SCRIPT_HUB = `
 `;
 
 async function connectToChromeCdp() {
+  if (cdpWs && (cdpWs.readyState === WebSocket.OPEN || cdpWs.readyState === WebSocket.CONNECTING)) return;
   try {
     const ver = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`)).json();
     let tabs = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
