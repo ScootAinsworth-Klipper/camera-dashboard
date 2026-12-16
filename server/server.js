@@ -1033,6 +1033,46 @@ function setGridCapturePaused(paused) {
   });
 }
 
+const THERMO_READ_EXPR = `(() => {
+  const m = document.body.innerText.match(/(?:\\w+\\s+)?The AC[\\s\\S]{0,140}/);
+  if (!m) return { ok: false, error: 'Not found' };
+  const block = m[0];
+  const indoor = block.match(/Indoor\\s+(\\d+)/i);
+  const range = block.match(/(\\d+)\\s*[Â·\\n\\r]+\\s*(\\d+)/);
+  const single = block.match(/\\n(\\d+)\\n/);
+  let mode = null;
+  if (block.includes('mode_dual')) mode = 'heatcool';
+  else if (block.includes('local_fire_department')) mode = 'heat';
+  else if (block.includes('ac_unit')) mode = 'cool';
+  else if (block.includes('power_settings_new')) mode = 'off';
+  else if (block.includes('eco')) mode = 'eco';
+  return {
+    ok: true,
+    name: 'Hallway (The AC)',
+    mode,
+    indoor: indoor ? Number(indoor[1]) : null,
+    low: range ? Number(range[1]) : (single ? Number(single[1]) : null),
+    high: range ? Number(range[2]) : null
+  };
+})()`;
+
+async function refreshThermostatCache() {
+  setGridCapturePaused(true);
+  await new Promise((r) => setTimeout(r, 150));
+  try {
+    const r = await evalDevicesTab(THERMO_READ_EXPR);
+    const val = r?.result?.value;
+    if (val && val.ok && val.low != null) thermostatCache = val;
+    return val || thermostatCache || { ok: false };
+  } catch {
+    return thermostatCache || { ok: false };
+  } finally {
+    setGridCapturePaused(false);
+  }
+}
+setTimeout(refreshThermostatCache, 12000);
+setInterval(refreshThermostatCache, 45000);
+
 async function evalDevicesTab(expression) {
   if (devicesSessionId && cdpWs && cdpWs.readyState === WebSocket.OPEN) {
     return cdpCall(devicesSessionId, 'Runtime.evaluate', { expression, returnByValue: true });
@@ -1064,41 +1104,17 @@ async function evalDevicesTab(expression) {
 }
 
   if (url.pathname === '/api/googlehome/thermostat' && req.method === 'GET') {
-    const expr = `(() => {
-      const m = document.body.innerText.match(/(?:\\w+\\s+)?The AC[\\s\\S]{0,140}/);
-      if (!m) return { ok: false, error: 'Not found' };
-      const block = m[0];
-      const indoor = block.match(/Indoor\\s+(\\d+)/i);
-      const range = block.match(/(\\d+)\\s*[Â·\\n\\r]+\\s*(\\d+)/);
-      const single = block.match(/\\n(\\d+)\\n/);
-      let mode = null;
-      if (block.includes('mode_dual')) mode = 'heatcool';
-      else if (block.includes('local_fire_department')) mode = 'heat';
-      else if (block.includes('ac_unit')) mode = 'cool';
-      else if (block.includes('power_settings_new')) mode = 'off';
-      else if (block.includes('eco')) mode = 'eco';
-      return {
-        ok: true,
-        name: 'Hallway (The AC)',
-        mode,
-        indoor: indoor ? Number(indoor[1]) : null,
-        low: range ? Number(range[1]) : (single ? Number(single[1]) : null),
-        high: range ? Number(range[2]) : null
-      };
-    })()`;
-    evalDevicesTab(expr)
-      .then((r) => {
-        const val = r?.result?.value || { ok: false };
-        if (val && val.ok && val.low != null) thermostatCache = val;
+    if (thermostatCache && thermostatCache.ok && thermostatCache.low != null) {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
+      res.end(JSON.stringify(thermostatCache));
+      return;
+    }
+    refreshThermostatCache()
+      .then((val) => {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
-        res.end(JSON.stringify(val.ok ? val : (thermostatCache || val)));
+        res.end(JSON.stringify(val));
       })
       .catch((e) => {
-        if (thermostatCache) {
-          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
-          res.end(JSON.stringify(thermostatCache));
-          return;
-        }
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: e.message }));
       });
