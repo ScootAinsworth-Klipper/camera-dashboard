@@ -314,9 +314,31 @@
       border-radius: 10px;
       padding: 10px 12px;
       display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .thermo-top {
+      display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+    }
+    .thermo-modes {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 5px;
+    }
+    .thermo-mode-btn {
+      padding: 5px 4px;
+      font-size: 11px;
+      font-weight: 600;
+      border-radius: 6px;
+      text-align: center;
+    }
+    .thermo-mode-btn.active {
+      background: rgba(56, 139, 253, 0.25);
+      border-color: var(--accent);
+      color: #79c0ff;
     }
     .thermo-info { display: flex; flex-direction: column; gap: 2px; }
     .thermo-title { font-size: 13px; font-weight: 700; color: #e6edf3; }
@@ -576,13 +598,21 @@
         <input id="smartSearch" class="smart-search" type="search" placeholder="Filter devices..." oninput="renderSmartDevices()" />
       </div>
       <div id="thermoBox" class="thermostat-box" style="display:none;">
-        <div class="thermo-info">
-          <span class="thermo-title">&#127777; Hallway (The AC)</span>
-          <span id="thermoSub" class="thermo-sub">Loading...</span>
+        <div class="thermo-top">
+          <div class="thermo-info">
+            <span class="thermo-title">&#127777; Hallway (The AC)</span>
+            <span id="thermoSub" class="thermo-sub">Loading...</span>
+          </div>
+          <div class="thermo-btns">
+            <button class="thermo-btn" onclick="adjustThermostat(-1)">&#8722;</button>
+            <button class="thermo-btn" onclick="adjustThermostat(1)">+</button>
+          </div>
         </div>
-        <div class="thermo-btns">
-          <button class="thermo-btn" onclick="adjustThermostat(-1)">&#8722;</button>
-          <button class="thermo-btn" onclick="adjustThermostat(1)">+</button>
+        <div class="thermo-modes">
+          <button class="thermo-mode-btn" data-mode="heat" onclick="setThermostatMode('heat')">Heat</button>
+          <button class="thermo-mode-btn" data-mode="cool" onclick="setThermostatMode('cool')">Cool</button>
+          <button class="thermo-mode-btn" data-mode="heatcool" onclick="setThermostatMode('heatcool')">Heat•Cool</button>
+          <button class="thermo-mode-btn" data-mode="off" onclick="setThermostatMode('off')">Off</button>
         </div>
       </div>
       <div id="smartList" class="smart-list">
@@ -1340,18 +1370,24 @@
       }
     }
 
+    function renderThermostatState(data) {
+      const box = document.getElementById('thermoBox');
+      const sub = document.getElementById('thermoSub');
+      if (!data || !data.ok) return;
+      box.style.display = 'flex';
+      const target = data.high ? `${data.low}°–${data.high}°` : (data.low ? `${data.low}°` : '--');
+      const indoor = data.indoor ? `Indoor ${data.indoor}°` : '';
+      sub.textContent = `${target}${indoor ? ' · ' + indoor : ''}`;
+      document.querySelectorAll('.thermo-mode-btn').forEach(btn => {
+        btn.classList.toggle('active', data.mode && btn.dataset.mode === data.mode);
+      });
+    }
+
     async function loadThermostat() {
       try {
         const res = await fetch('/api/googlehome/thermostat');
         const data = await res.json();
-        const box = document.getElementById('thermoBox');
-        const sub = document.getElementById('thermoSub');
-        if (data && data.ok) {
-          box.style.display = 'flex';
-          const target = data.high ? `${data.low}°–${data.high}°` : (data.low ? `${data.low}°` : '--');
-          const indoor = data.indoor ? `Indoor ${data.indoor}°` : '';
-          sub.textContent = `${target}${indoor ? ' · ' + indoor : ''}`;
-        }
+        renderThermostatState(data);
       } catch {}
     }
 
@@ -1365,13 +1401,25 @@
           body: JSON.stringify({ delta }),
         });
         const data = await res.json();
-        if (data && data.ok) {
-          const target = data.high ? `${data.low}°–${data.high}°` : (data.low ? `${data.low}°` : '--');
-          const indoor = data.indoor ? `Indoor ${data.indoor}°` : '';
-          sub.textContent = `${target}${indoor ? ' · ' + indoor : ''}`;
-        } else {
-          await loadThermostat();
-        }
+        if (data && data.ok) renderThermostatState(data);
+        else await loadThermostat();
+      } catch {
+        await loadThermostat();
+      }
+    }
+
+    async function setThermostatMode(mode) {
+      const sub = document.getElementById('thermoSub');
+      if (sub) sub.textContent = 'Switching mode...';
+      try {
+        const res = await fetch('/api/googlehome/thermostat/mode', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode }),
+        });
+        const data = await res.json();
+        if (data && data.ok) renderThermostatState(data);
+        else await loadThermostat();
       } catch {
         await loadThermostat();
       }

@@ -755,7 +755,14 @@ function runSmartThings(args, timeoutMs = 15000) {
     if (process.platform === 'win32' && !fs.existsSync(SMARTTHINGS_BIN)) {
       execFile(
         'ssh',
-        ['-o', 'ConnectTimeout=5', 'pi@YOUR_PI_IP', 'smartthings devices --json >/dev/null 2>&1; cat ~/.local/share/@smartthings/cli/credentials.json'],
+        [
+          '-i', 'C:\\Users\\scoot\\.ssh\\id_ed25519',
+          '-o', 'BatchMode=yes',
+          '-o', 'StrictHostKeyChecking=no',
+          '-o', 'ConnectTimeout=5',
+          'pi@YOUR_PI_IP',
+          '/usr/local/bin/smartthings devices --json >/dev/null 2>&1; cat ~/.local/share/@smartthings/cli/credentials.json'
+        ],
         { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 },
         (err, stdout, stderr) => {
           if (err || !stdout || !stdout.trim().startsWith('{')) {
@@ -1046,15 +1053,22 @@ async function evalDevicesTab(expression) {
 
   if (url.pathname === '/api/googlehome/thermostat' && req.method === 'GET') {
     const expr = `(() => {
-      const m = document.body.innerText.match(/The AC[\\s\\S]{0,120}/);
+      const m = document.body.innerText.match(/(?:\\w+\\s+)?The AC[\\s\\S]{0,140}/);
       if (!m) return { ok: false, error: 'Not found' };
       const block = m[0];
       const indoor = block.match(/Indoor\\s+(\\d+)/i);
       const range = block.match(/(\\d+)\\s*[Â·\\n\\r]+\\s*(\\d+)/);
       const single = block.match(/\\n(\\d+)\\n/);
+      let mode = null;
+      if (block.includes('mode_dual')) mode = 'heatcool';
+      else if (block.includes('local_fire_department')) mode = 'heat';
+      else if (block.includes('ac_unit')) mode = 'cool';
+      else if (block.includes('power_settings_new')) mode = 'off';
+      else if (block.includes('eco')) mode = 'eco';
       return {
         ok: true,
         name: 'Hallway (The AC)',
+        mode,
         indoor: indoor ? Number(indoor[1]) : null,
         low: range ? Number(range[1]) : (single ? Number(single[1]) : null),
         high: range ? Number(range[2]) : null
@@ -1064,6 +1078,59 @@ async function evalDevicesTab(expression) {
       .then((r) => {
         res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
         res.end(JSON.stringify(r?.result?.value || { ok: false }));
+      })
+      .catch((e) => {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: e.message }));
+      });
+    return;
+  }
+
+  if (url.pathname === '/api/googlehome/thermostat/mode' && req.method === 'POST') {
+    readJsonBody(req)
+      .then(async (body) => {
+        const mode = String(body.mode || '').toLowerCase();
+        await evalDevicesTab(`(() => {
+          const btn = document.querySelector('button[aria-label="Open thermostat modes menu"]');
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })()`);
+        await new Promise((r) => setTimeout(r, 500));
+        const pickExpr = `(() => {
+          const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"], .cdk-overlay-container button, .cdk-overlay-container [role="button"]'));
+          const match = items.find(el => {
+            const t = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+            if ('${mode}' === 'heatcool') return (t.includes('heat') && t.includes('cool')) || t.includes('auto');
+            if ('${mode}' === 'heat') return t.includes('heat') && !t.includes('cool');
+            if ('${mode}' === 'cool') return t.includes('cool') && !t.includes('heat');
+            if ('${mode}' === 'off') return /\\boff\\b/.test(t);
+            return false;
+          });
+          if (match) { match.click(); return true; }
+          const backdrop = document.querySelector('.cdk-overlay-backdrop');
+          if (backdrop) backdrop.click();
+          return false;
+        })()`;
+        const picked = await evalDevicesTab(pickExpr);
+        await new Promise((r) => setTimeout(r, 700));
+        const readExpr = `(() => {
+          const m = document.body.innerText.match(/(?:\\w+\\s+)?The AC[\\s\\S]{0,140}/);
+          if (!m) return { ok: false };
+          const block = m[0];
+          const indoor = block.match(/Indoor\\s+(\\d+)/i);
+          const range = block.match(/(\\d+)\\s*[Â·\\n\\r]+\\s*(\\d+)/);
+          const single = block.match(/\\n(\\d+)\\n/);
+          let curMode = null;
+          if (block.includes('mode_dual')) curMode = 'heatcool';
+          else if (block.includes('local_fire_department')) curMode = 'heat';
+          else if (block.includes('ac_unit')) curMode = 'cool';
+          else if (block.includes('power_settings_new')) curMode = 'off';
+          return { ok: true, changed: ${Boolean(picked?.result?.value)}, name: 'Hallway (The AC)', mode: curMode, indoor: indoor ? Number(indoor[1]) : null, low: range ? Number(range[1]) : (single ? Number(single[1]) : null), high: range ? Number(range[2]) : null };
+        })()`;
+        const state = await evalDevicesTab(readExpr);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(state?.result?.value || { ok: true }));
       })
       .catch((e) => {
         res.writeHead(500, { 'Content-Type': 'application/json' });
