@@ -1025,13 +1025,10 @@ const server = http.createServer((req, res) => {
   }
 
 async function evalDevicesTab(expression) {
-  if (devicesSessionId && cdpWs && cdpWs.readyState === WebSocket.OPEN) {
-    return cdpCall(devicesSessionId, 'Runtime.evaluate', { expression, returnByValue: true });
-  }
-  const tabs = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
+  const tabs = await (await fetch(`http://127.0.0.1:9223/json/list`)).json();
   let t = tabs.find((x) => x.type === 'page' && x.url.includes('/devices'));
   if (!t) {
-    const created = await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?${encodeURIComponent(DEVICES_URL)}`, { method: 'PUT' });
+    const created = await fetch(`http://127.0.0.1:9223/json/new?${encodeURIComponent(DEVICES_URL)}`, { method: 'PUT' });
     t = await created.json();
     await new Promise((r) => setTimeout(r, 4000));
   }
@@ -1093,13 +1090,14 @@ async function evalDevicesTab(expression) {
     readJsonBody(req)
       .then(async (body) => {
         const mode = String(body.mode || '').toLowerCase();
+        if (devicesSessionId) await cdpCall(devicesSessionId, 'Page.bringToFront').catch(() => {});
         await evalDevicesTab(`(() => {
           const btn = document.querySelector('button[aria-label="Open thermostat modes menu"]');
           if (!btn) return false;
           btn.click();
           return true;
         })()`);
-        await new Promise((r) => setTimeout(r, 500));
+        await new Promise((r) => setTimeout(r, 450));
         const pickExpr = `(() => {
           const items = Array.from(document.querySelectorAll('[role="menuitem"], [role="menuitemradio"], [role="option"], .cdk-overlay-container button, .cdk-overlay-container [role="button"]'));
           const match = items.find(el => {
@@ -1132,10 +1130,12 @@ async function evalDevicesTab(expression) {
           return { ok: true, changed: ${Boolean(picked?.result?.value)}, name: 'Hallway (The AC)', mode: curMode, indoor: indoor ? Number(indoor[1]) : null, low: range ? Number(range[1]) : (single ? Number(single[1]) : null), high: range ? Number(range[2]) : null };
         })()`;
         const state = await evalDevicesTab(readExpr);
+        if (gridSessionId) cdpCall(gridSessionId, 'Page.bringToFront').catch(() => {});
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(state?.result?.value || { ok: true }));
       })
       .catch((e) => {
+        if (gridSessionId) cdpCall(gridSessionId, 'Page.bringToFront').catch(() => {});
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: e.message }));
       });
