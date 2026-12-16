@@ -21,6 +21,49 @@ const PORT = Number(process.env.PORT) || 8091;
 const CDP_PORT = 9222;
 let systemStats = null;
 const systemHistory = [];
+let prevCpuTimes = os.cpus().map((c) => ({ ...c.times }));
+
+function getCpuPercent() {
+  const cur = os.cpus();
+  let idleDiff = 0;
+  let totalDiff = 0;
+  cur.forEach((c, i) => {
+    const prev = prevCpuTimes[i] || c.times;
+    const idle = c.times.idle - prev.idle;
+    const total = (c.times.user - prev.user) + (c.times.nice - prev.nice) + (c.times.sys - prev.sys) + (c.times.irq - prev.irq) + idle;
+    idleDiff += Math.max(0, idle);
+    totalDiff += Math.max(0, total);
+    prevCpuTimes[i] = { ...c.times };
+  });
+  return totalDiff > 0 ? Math.round((1 - idleDiff / totalDiff) * 100) : 0;
+}
+
+function getEdgeRamMb() {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32') return resolve(0);
+    execFile('tasklist', ['/FI', 'IMAGENAME eq msedge.exe', '/FO', 'CSV', '/NH'], { timeout: 3000 }, (err, stdout) => {
+      if (err || !stdout) return resolve(0);
+      let totalKb = 0;
+      for (const line of stdout.split(/\r?\n/)) {
+        const m = line.match(/"([\d,]+)\s*K"\s*$/i);
+        if (m) totalKb += parseInt(m[1].replace(/,/g, ''), 10) || 0;
+      }
+      resolve(Math.round(totalKb / 1024));
+    });
+  });
+}
+
+async function sampleSystemStats() {
+  const cpuPct = getCpuPercent();
+  const totalMb = Math.round(os.totalmem() / (1024 * 1024));
+  const freeMb = Math.round(os.freemem() / (1024 * 1024));
+  const nodeMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+  const edgeMb = await getEdgeRamMb();
+  const entry = { ts: Date.now(), cpuPct, totalMb, freeMb, usedMb: totalMb - freeMb, edgeMb, nodeMb };
+  systemStats = entry;
+  systemHistory.push(entry);
+  if (systemHistory.length > 120) systemHistory.shift();
+}
 const HOME_ID = process.env.GOOGLE_HOME_ID || 'YOUR_HOME_ID';
 const GRID_URL = `https://home.google.com/home/${HOME_ID}/cameras/grid`;
 const HUB_MAX_URL = `https://home.google.com/home/${HOME_ID}/cameras/list/${process.env.HUB_MAX_ID || 'YOUR_HUB_MAX_ID'}`;
@@ -1075,50 +1118,6 @@ async function refreshThermostatCache() {
     setGridCapturePaused(false);
   }
 }
-let prevCpuTimes = os.cpus().map((c) => ({ ...c.times }));
-
-function getCpuPercent() {
-  const cur = os.cpus();
-  let idleDiff = 0;
-  let totalDiff = 0;
-  cur.forEach((c, i) => {
-    const prev = prevCpuTimes[i] || c.times;
-    const idle = c.times.idle - prev.idle;
-    const total = (c.times.user - prev.user) + (c.times.nice - prev.nice) + (c.times.sys - prev.sys) + (c.times.irq - prev.irq) + idle;
-    idleDiff += Math.max(0, idle);
-    totalDiff += Math.max(0, total);
-    prevCpuTimes[i] = { ...c.times };
-  });
-  return totalDiff > 0 ? Math.round((1 - idleDiff / totalDiff) * 100) : 0;
-}
-
-function getEdgeRamMb() {
-  return new Promise((resolve) => {
-    if (process.platform !== 'win32') return resolve(0);
-    execFile('tasklist', ['/FI', 'IMAGENAME eq msedge.exe', '/FO', 'CSV', '/NH'], { timeout: 3000 }, (err, stdout) => {
-      if (err || !stdout) return resolve(0);
-      let totalKb = 0;
-      for (const line of stdout.split(/\r?\n/)) {
-        const m = line.match(/"([\d,]+)\s*K"\s*$/i);
-        if (m) totalKb += parseInt(m[1].replace(/,/g, ''), 10) || 0;
-      }
-      resolve(Math.round(totalKb / 1024));
-    });
-  });
-}
-
-async function sampleSystemStats() {
-  const cpuPct = getCpuPercent();
-  const totalMb = Math.round(os.totalmem() / (1024 * 1024));
-  const freeMb = Math.round(os.freemem() / (1024 * 1024));
-  const nodeMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
-  const edgeMb = await getEdgeRamMb();
-  const entry = { ts: Date.now(), cpuPct, totalMb, freeMb, usedMb: totalMb - freeMb, edgeMb, nodeMb };
-  systemStats = entry;
-  systemHistory.push(entry);
-  if (systemHistory.length > 120) systemHistory.shift();
-}
-
 let devices9223Ws = null;
 let devices9223Connecting = null;
 let devices9223CallId = 1;
@@ -1628,7 +1627,5 @@ server.listen(PORT, '0.0.0.0', () => {
   connectToChromeCdp();
   setTimeout(sampleSystemStats, 2000);
   setInterval(sampleSystemStats, 30000);
-  setTimeout(refreshThermostatCache, 12000);
-  setInterval(refreshThermostatCache, 45000);
 });
 
