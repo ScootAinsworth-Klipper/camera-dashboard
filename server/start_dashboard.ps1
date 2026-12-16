@@ -11,6 +11,7 @@ $devicesUrl = "https://home.google.com/home/YOUR_HOME_ID/devices"
 
 Start-Process -FilePath $edge -ArgumentList @(
   "--headless=new",
+  "--disable-gpu",
   "--remote-debugging-port=9222",
   "--remote-allow-origins=*",
   "--remote-debugging-address=0.0.0.0",
