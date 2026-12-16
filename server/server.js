@@ -248,6 +248,7 @@ function ensureCameraEdgeRunning() {
         "--headless=new","--disable-gpu","--remote-debugging-port=9222","--remote-allow-origins=*",
         "--remote-debugging-address=0.0.0.0","--window-size=1280,1800","--mute-audio",
         "--disable-extensions","--disable-sync","--disable-background-networking",
+        "--js-flags=--max-old-space-size=1024","--disk-cache-size=10485760",
         "--disable-background-timer-throttling",
         "--disable-backgrounding-occluded-windows","--disable-renderer-backgrounding",
         "--user-data-dir=C:\\Camera-Dashboard\\edge-data","--no-first-run","--no-default-browser-check",
@@ -737,7 +738,7 @@ async function connectToChromeCdp() {
       devicesSessionId = null;
       cdpWs = null;
       broadcastStatus();
-      setTimeout(connectToChromeCdp, 3000);
+      if (totalActiveViewers() > 0) setTimeout(connectToChromeCdp, 3000);
     };
 
     ws.onerror = (err) => {
