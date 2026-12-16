@@ -15,8 +15,12 @@ Start-Process -FilePath $edge -ArgumentList @(
   "--remote-debugging-port=9222",
   "--remote-allow-origins=*",
   "--remote-debugging-address=0.0.0.0",
-  "--window-size=1920,3000",
+  "--window-size=1280,1800",
   "--mute-audio",
+  "--disable-extensions",
+  "--disable-sync",
+  "--disable-background-networking",
+  "--js-flags=--max-old-space-size=512",
   "--disable-background-timer-throttling",
   "--disable-backgrounding-occluded-windows",
   "--disable-renderer-backgrounding",
@@ -33,8 +37,12 @@ Start-Process -FilePath $edge -ArgumentList @(
   "--remote-debugging-port=9223",
   "--remote-allow-origins=*",
   "--remote-debugging-address=0.0.0.0",
-  "--window-size=1280,1024",
+  "--window-size=1024,900",
   "--mute-audio",
+  "--disable-extensions",
+  "--disable-sync",
+  "--disable-background-networking",
+  "--js-flags=--max-old-space-size=256",
   "--disable-background-timer-throttling",
   "--disable-backgrounding-occluded-windows",
   "--disable-renderer-backgrounding",
@@ -46,5 +54,6 @@ Start-Process -FilePath $edge -ArgumentList @(
 
 Start-Sleep -Seconds 3
 Set-Location "C:\Camera-Dashboard"
-Start-Process -FilePath "node" -ArgumentList "C:\Camera-Dashboard\server.js" -RedirectStandardOutput "C:\Camera-Dashboard\server.log" -RedirectStandardError "C:\Camera-Dashboard\server_err.log" -WindowStyle Hidden
+$nodeProc = Start-Process -FilePath "node" -ArgumentList "C:\Camera-Dashboard\server.js" -RedirectStandardOutput "C:\Camera-Dashboard\server.log" -RedirectStandardError "C:\Camera-Dashboard\server_err.log" -WindowStyle Hidden -PassThru
+try { $nodeProc.PriorityClass = 'High' } catch {}
 

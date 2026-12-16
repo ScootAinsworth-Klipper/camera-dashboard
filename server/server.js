@@ -513,8 +513,8 @@ async function connectToChromeCdp() {
           cdpSend(gridSessionId, 'Emulation.setFocusEmulationEnabled', { enabled: true });
           cdpSend(gridSessionId, 'Page.setWebLifecycleState', { state: 'active' });
           cdpSend(gridSessionId, 'Emulation.setDeviceMetricsOverride', {
-            width: 1920,
-            height: 3200,
+            width: 1280,
+            height: 1800,
             deviceScaleFactor: 1,
             mobile: false
           });
@@ -535,8 +535,8 @@ async function connectToChromeCdp() {
         if (msg.method === 'Page.loadEventFired' && msg.sessionId === gridSessionId) {
           console.log('[CDP] Grid page reloaded, re-injecting INJECT_SCRIPT_GRID');
           cdpSend(gridSessionId, 'Emulation.setDeviceMetricsOverride', {
-            width: 1920,
-            height: 3200,
+            width: 1280,
+            height: 1800,
             deviceScaleFactor: 1,
             mobile: false
           });
