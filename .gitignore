@@ -1,0 +1,12 @@
+# Android build artifacts & signing keys
+android/build/
+android/debug.keystore
+android/*.idsig
+
+# Server runtime & secrets
+server/smartthings_credentials.json
+server/favorites.json
+server/edge-data/
+server/*.log
+node_modules/
+.DS_Store

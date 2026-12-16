@@ -1,0 +1,1459 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Home Camera Dashboard (Nest &amp; onn.)</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <meta name="theme-color" content="#10141d" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <script src="/sortable.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --card-bg: #131822;
+      --border: #222b3a;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #388bfd;
+      --live: #2ea043;
+      --stale: #d29922;
+      --offline: #6e7681;
+      --error: #f85149;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+    }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 10px 16px;
+      background: #10141d;
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      font-size: 16px;
+    }
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--live);
+      box-shadow: 0 0 8px var(--live);
+      transition: background 0.3s ease;
+    }
+    .status-dot.disconnected {
+      background: var(--error);
+      box-shadow: 0 0 8px var(--error);
+    }
+    .summary-pill {
+      font-size: 12px;
+      color: var(--muted);
+      background: rgba(255,255,255,0.05);
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+    }
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    button, select {
+      background: #1a2130;
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    button:hover, select:hover {
+      background: #232c40;
+      border-color: #3b4866;
+    }
+    button:focus, button:focus-visible, select:focus, select:focus-visible, .mini-btn:focus, .mini-btn:focus-visible {
+      outline: 3px solid #38bdf8 !important;
+      background: #0284c7 !important;
+      color: #ffffff !important;
+      box-shadow: 0 0 16px rgba(56, 189, 248, 0.9) !important;
+      transform: scale(1.06);
+    }
+    button.active {
+      background: rgba(56, 139, 253, 0.2);
+      border-color: var(--accent);
+      color: #79c0ff;
+    }
+    .grid {
+      flex: 1;
+      display: grid;
+      gap: 10px;
+      padding: 10px;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      align-content: start;
+    }
+    .grid.cols-2 { grid-template-columns: repeat(2, 1fr); }
+    .grid.cols-3 { grid-template-columns: repeat(3, 1fr); }
+    .grid.cols-4 { grid-template-columns: repeat(4, 1fr); }
+    @media (max-width: 768px) {
+      .grid, .grid.cols-2, .grid.cols-3, .grid.cols-4 {
+        grid-template-columns: 1fr;
+      }
+    }
+    .cam-card {
+      position: relative;
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      aspect-ratio: 16 / 9;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      user-select: none;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.15s ease;
+      touch-action: manipulation;
+    }
+    .cam-card:hover {
+      border-color: #3d4d6a;
+    }
+    .cam-card:focus-visible, .cam-card:focus {
+      outline: 3px solid var(--accent);
+      box-shadow: 0 0 24px rgba(56, 139, 253, 0.7);
+      transform: scale(1.02);
+      z-index: 10;
+    }
+    .cam-card.focused {
+      position: fixed;
+      inset: 54px 0 0 0;
+      width: 100vw;
+      height: calc(100vh - 54px);
+      z-index: 200;
+      aspect-ratio: auto;
+      border-radius: 0;
+      border: none;
+      background: #000;
+      transform: none !important;
+    }
+    body.has-focused-cam .smart-panel { display: none; }
+    body.has-focused-cam .grid-scroll { overflow: visible; }
+    body.has-focused-cam .cam-card:not(.focused) { display: none; }
+    .cam-card canvas, .cam-card img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      background: #05070a;
+    }
+    .cam-overlay-top {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      padding: 8px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: linear-gradient(to bottom, rgba(0,0,0,0.85), transparent);
+      z-index: 5;
+    }
+    .cam-title-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      max-width: 70%;
+    }
+    .drag-handle {
+      cursor: grab;
+      color: var(--muted);
+      font-size: 16px;
+      line-height: 1;
+      padding: 2px 4px;
+      border-radius: 4px;
+      transition: color 0.15s ease, background 0.15s ease;
+    }
+    .drag-handle:hover {
+      color: #fff;
+      background: rgba(255, 255, 255, 0.1);
+    }
+    .drag-handle:active {
+      cursor: grabbing;
+    }
+    .cam-name {
+      font-size: 14px;
+      font-weight: 600;
+      text-shadow: 0 1px 3px rgba(0,0,0,0.9);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      cursor: grab;
+    }
+    .cam-name:active {
+      cursor: grabbing;
+    }
+    .badges {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .badge.live { background: rgba(46, 160, 67, 0.85); color: #fff; }
+    .badge.stale { background: rgba(210, 153, 34, 0.9); color: #fff; animation: pulse 1.5s infinite; }
+    .badge.offline { background: rgba(110, 118, 129, 0.75); color: #fff; }
+    .badge.error, .badge.connecting { background: rgba(210, 153, 34, 0.85); color: #fff; }
+    .badge.meta { background: rgba(0, 0, 0, 0.65); color: #c9d1d9; border: 1px solid rgba(255,255,255,0.15); }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+    .cam-placeholder {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      color: var(--muted);
+      font-size: 13px;
+      text-align: center;
+      padding: 20px;
+    }
+    .cam-overlay-bottom {
+      position: absolute;
+      bottom: 8px;
+      right: 10px;
+      display: flex;
+      gap: 6px;
+      opacity: 0;
+      transition: opacity 0.15s ease;
+      z-index: 5;
+    }
+    .cam-card:hover .cam-overlay-bottom, .cam-card.focused .cam-overlay-bottom {
+      opacity: 1;
+    }
+    .mini-btn {
+      background: rgba(15, 20, 30, 0.85);
+      border: 1px solid rgba(255,255,255,0.2);
+      padding: 4px 9px;
+      font-size: 12px;
+      border-radius: 5px;
+      color: #fff;
+      cursor: pointer;
+    }
+    .mini-btn:hover {
+      background: rgba(30, 40, 60, 0.95);
+      border-color: var(--accent);
+    }
+    /* Drag & Drop Sortable Styles */
+    .sortable-ghost {
+      opacity: 0.25;
+      border: 2px dashed var(--accent) !important;
+      background: rgba(56, 139, 253, 0.1) !important;
+    }
+    .sortable-chosen {
+      box-shadow: 0 10px 30px rgba(0,0,0,0.8);
+      border-color: var(--accent);
+      transform: scale(1.02);
+      z-index: 30;
+    }
+    .sortable-drag {
+      opacity: 0.9;
+    }
+    /* Unified Workspace & SmartThings Sidebar */
+    .workspace {
+      flex: 1;
+      display: flex;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .workspace .grid-scroll {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    .workspace .grid {
+      height: auto;
+      grid-auto-rows: max-content;
+    }
+    .thermostat-box {
+      margin: 10px 10px 0 10px;
+      background: linear-gradient(135deg, #151e2e, #111824);
+      border: 1px solid rgba(56, 139, 253, 0.35);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .thermo-info { display: flex; flex-direction: column; gap: 2px; }
+    .thermo-title { font-size: 13px; font-weight: 700; color: #e6edf3; }
+    .thermo-sub { font-size: 12px; color: #79c0ff; }
+    .thermo-btns { display: flex; align-items: center; gap: 6px; }
+    .thermo-btn {
+      width: 34px; height: 34px; padding: 0;
+      font-size: 18px; font-weight: 700;
+      display: inline-flex; align-items: center; justify-content: center;
+      border-radius: 8px;
+    }
+    .smart-panel {
+      width: 340px;
+      height: 100%;
+      min-height: 0;
+      flex-shrink: 0;
+      background: #0f141e;
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .cam-card-btn {
+      background: rgba(15, 20, 30, 0.78);
+      border: 1px solid rgba(255,255,255,0.16);
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1;
+      padding: 3px 6px;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    .cam-card-btn:hover {
+      color: #fff;
+      border-color: var(--accent);
+    }
+    .cam-card-btn.starred {
+      color: #f5b942;
+      border-color: rgba(245, 185, 66, 0.55);
+    }
+    .cam-card-btn.hidden-cam {
+      color: #f85149;
+      border-color: rgba(248, 81, 73, 0.55);
+    }
+    .view-pill-group {
+      display: inline-flex;
+      background: #161d2b;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 2px;
+      gap: 2px;
+    }
+    .view-pill-group button {
+      border: none;
+      background: transparent;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .view-pill-group button.active {
+      background: rgba(56, 139, 253, 0.25);
+      color: #79c0ff;
+    }
+    .smart-panel.hidden {
+      display: none;
+    }
+    @media (max-width: 900px) {
+      .workspace {
+        flex-direction: column;
+        overflow-y: auto;
+      }
+      .smart-panel {
+        width: 100%;
+        border-left: none;
+        border-top: 1px solid var(--border);
+        max-height: 50vh;
+      }
+    }
+    .smart-header {
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      background: rgba(16, 20, 29, 0.95);
+    }
+    .smart-tabs {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+    }
+    .smart-tabs button {
+      flex: 1;
+      padding: 6px 8px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .smart-search {
+      width: 100%;
+      background: #161d2b;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 13px;
+      outline: none;
+    }
+    .smart-search:focus {
+      border-color: var(--accent);
+    }
+    .smart-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .st-card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transition: border-color 0.15s ease;
+    }
+    .st-card.is-on {
+      border-color: rgba(46, 160, 67, 0.55);
+      background: rgba(46, 160, 67, 0.08);
+    }
+    .st-card.is-locked {
+      border-color: rgba(56, 139, 253, 0.5);
+    }
+    .st-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .st-name {
+      flex: 1;
+      font-size: 13px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .st-star {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      font-size: 16px;
+      padding: 2px 4px;
+      line-height: 1;
+    }
+    .st-star.starred {
+      color: #f5b942;
+    }
+    .st-toggle {
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      min-width: 64px;
+    }
+    .st-toggle.on {
+      background: rgba(46, 160, 67, 0.25);
+      border-color: var(--live);
+      color: #7ee787;
+    }
+    .st-toggle.locked {
+      background: rgba(56, 139, 253, 0.22);
+      border-color: var(--accent);
+      color: #79c0ff;
+    }
+    .st-toggle.unlocked {
+      background: rgba(210, 153, 34, 0.22);
+      border-color: var(--stale);
+      color: #f2cc60;
+    }
+    .st-slider {
+      width: 100%;
+      accent-color: var(--accent);
+      height: 18px;
+      cursor: pointer;
+    }
+    .st-empty {
+      color: var(--muted);
+      font-size: 12px;
+      text-align: center;
+      padding: 20px 10px;
+      line-height: 1.5;
+    }
+    #ptrPill {
+      position: fixed;
+      top: 10px;
+      left: 50%;
+      transform: translate(-50%, -80px);
+      z-index: 9999;
+      background: rgba(22, 27, 34, 0.96);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+      pointer-events: none;
+      opacity: 0;
+      transition: transform 0.16s ease, opacity 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+    }
+    #ptrPill.ready {
+      border-color: var(--accent);
+      color: #79c0ff;
+    }
+  </style>
+</head>
+<body>
+  <div id="ptrPill">&#8595; Pull down to refresh</div>
+  <header>
+    <div class="brand">
+      <div id="cdpDot" class="status-dot" title="Stream Bridge Status"></div>
+      <span>Nest &amp; onn. Live Dashboard</span>
+      <span id="summaryPill" class="summary-pill">Connecting...</span>
+    </div>
+    <div class="controls">
+      <div class="view-pill-group">
+        <button id="viewCustomBtn" tabindex="0" onclick="setDashboardView('custom')">&#9733; Custom Home</button>
+        <button id="viewFullBtn" tabindex="0" class="active" onclick="setDashboardView('full')">Full Dashboard</button>
+      </div>
+      <button id="hideOfflineBtn" tabindex="0" onclick="toggleHideOffline()">Hide Offline</button>
+      <button id="showHiddenBtn" tabindex="0" onclick="toggleShowHidden()" style="display:none;">Hidden (0)</button>
+      <select id="layoutSelect" tabindex="0" onchange="changeLayout(this.value)">
+        <option value="auto">Layout: Auto</option>
+        <option value="cols-2">Layout: 2 Columns</option>
+        <option value="cols-3" selected>Layout: 3 Columns</option>
+        <option value="cols-4">Layout: 4 Columns</option>
+      </select>
+      <button id="resetOrderBtn" tabindex="0" onclick="resetCameraOrder()" title="Reset cameras back to original default order">Reset Order</button>
+      <button id="retryAllBtn" tabindex="0" onclick="retryCamera('all')">Retry Disconnected</button>
+      <button id="smartToggleBtn" tabindex="0" class="active" onclick="toggleSmartPanel()">Smart Home</button>
+      <button id="fullscreenBtn" tabindex="0" onclick="toggleFullscreen()">Fullscreen</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <div class="grid-scroll">
+      <main id="grid" class="grid cols-3"></main>
+    </div>
+    <aside id="smartPanel" class="smart-panel">
+      <div class="smart-header">
+        <div class="smart-tabs">
+          <button id="tabFavBtn" onclick="setSmartMode('favorites')">&#9733; Favorites</button>
+          <button id="tabAllBtn" class="active" onclick="setSmartMode('all')">All Devices</button>
+          <button id="stRefreshBtn" onclick="refreshSmartThings(true)" title="Refresh devices & states" style="flex:0;padding:6px 10px;">&#8635;</button>
+        </div>
+        <input id="smartSearch" class="smart-search" type="search" placeholder="Filter devices..." oninput="renderSmartDevices()" />
+      </div>
+      <div id="thermoBox" class="thermostat-box" style="display:none;">
+        <div class="thermo-info">
+          <span class="thermo-title">&#127777; Hallway (The AC)</span>
+          <span id="thermoSub" class="thermo-sub">Loading...</span>
+        </div>
+        <div class="thermo-btns">
+          <button class="thermo-btn" onclick="adjustThermostat(-1)">&#8722;</button>
+          <button class="thermo-btn" onclick="adjustThermostat(1)">+</button>
+        </div>
+      </div>
+      <div id="smartList" class="smart-list">
+        <div class="st-empty">Loading SmartThings devices...</div>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    let cameras = [];
+    let hideOffline = localStorage.getItem('cam_dashboard_hide_offline') === 'true';
+    let focusedId = null;
+    let ws = null;
+    let reconnectTimer = null;
+    let savedOrder = JSON.parse(localStorage.getItem('cam_dashboard_order') || '[]');
+    const lastFrameAtClient = new Map();
+    const renderedIds = new Set();
+    let sortableInstance = null;
+
+    function saveCameraOrder() {
+      const grid = document.getElementById('grid');
+      const order = Array.from(grid.children)
+        .map(el => parseInt(el.dataset.id, 10))
+        .filter(n => !isNaN(n));
+      savedOrder = order;
+      localStorage.setItem('cam_dashboard_order', JSON.stringify(order));
+    }
+
+    function resetCameraOrder() {
+      localStorage.removeItem('cam_dashboard_order');
+      savedOrder = [];
+      const grid = document.getElementById('grid');
+      const cards = Array.from(grid.children);
+      cards.sort((a, b) => parseInt(a.dataset.id, 10) - parseInt(b.dataset.id, 10));
+      cards.forEach(card => grid.appendChild(card));
+    }
+
+    function sortCamerasBySavedOrder(list) {
+      if (!savedOrder || savedOrder.length === 0) return list;
+      const orderMap = new Map();
+      savedOrder.forEach((id, idx) => orderMap.set(id, idx));
+      return list.slice().sort((a, b) => {
+        const orderA = orderMap.has(a.id) ? orderMap.get(a.id) : 1000 + a.id;
+        const orderB = orderMap.has(b.id) ? orderMap.get(b.id) : 1000 + b.id;
+        return orderA - orderB;
+      });
+    }
+
+    function toggleHideOffline() {
+      hideOffline = !hideOffline;
+      localStorage.setItem('cam_dashboard_hide_offline', hideOffline ? 'true' : 'false');
+      document.getElementById('hideOfflineBtn').classList.toggle('active', hideOffline);
+      renderGrid();
+    }
+
+    function changeLayout(val) {
+      const grid = document.getElementById('grid');
+      grid.className = 'grid ' + (val === 'auto' ? '' : val);
+    }
+
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      } else {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+
+    function setFocus(id) {
+      focusedId = (focusedId === id) ? null : id;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'focus', id: focusedId }));
+      }
+      if (sortableInstance) {
+        sortableInstance.option('disabled', focusedId !== null);
+      }
+      renderGrid();
+    }
+
+    let isRetryingAll = false;
+    function retryCamera(id, ev) {
+      if (ev) ev.stopPropagation();
+      const btn = id === 'all' ? document.getElementById('retryAllBtn') : null;
+      let reloadParam = '';
+      if (btn) {
+        if (isRetryingAll) {
+          reloadParam = '&reload=1';
+          btn.textContent = '🔄 Full Reload...';
+        } else {
+          isRetryingAll = true;
+          btn.textContent = '⏳ Retrying...';
+          btn.style.borderColor = '#eab308';
+          btn.style.boxShadow = '0 0 16px rgba(234, 179, 8, 0.8)';
+          setTimeout(() => {
+            btn.textContent = '✓ Retrying Feeds';
+            setTimeout(() => {
+              btn.textContent = 'Retry Disconnected';
+              btn.style.borderColor = '';
+              btn.style.boxShadow = '';
+              isRetryingAll = false;
+            }, 3000);
+          }, 1500);
+        }
+      }
+
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'retry', id: id, reload: !!reloadParam }));
+      }
+      try {
+        fetch('/api/retry?id=' + encodeURIComponent(id) + reloadParam, { method: 'POST' }).catch(() => {});
+      } catch {}
+    }
+
+    window.addEventListener('keydown', (e) => {
+      // If focused/zoomed into a single camera, Back/Escape/Enter exits zoom
+      if (focusedId !== null) {
+        if (e.key === 'Escape' || e.key === 'Back' || e.key === 'BrowserBack' || e.key === 'GoBack' || e.key === 'Enter') {
+          setFocus(focusedId);
+          e.preventDefault();
+        }
+        return;
+      }
+
+      const activeEl = document.activeElement;
+      const controls = Array.from(document.querySelectorAll('.controls button, .controls select'));
+      const isControl = controls.includes(activeEl);
+
+      const visibleCards = Array.from(document.querySelectorAll('.cam-card'));
+      const cardEl = activeEl && (activeEl.classList.contains('cam-card') ? activeEl : activeEl.closest('.cam-card'));
+      let currIdx = visibleCards.indexOf(cardEl);
+
+      const gridEl = document.getElementById('grid');
+      const gridCols = window.getComputedStyle(gridEl).gridTemplateColumns.split(' ').length || 3;
+
+      if (e.key === 'ArrowUp') {
+        if (cardEl && currIdx < gridCols) {
+          // Move from top row of cards to header buttons
+          e.preventDefault();
+          (document.getElementById('retryAllBtn') || controls[0])?.focus();
+          return;
+        } else if (cardEl && currIdx >= gridCols) {
+          e.preventDefault();
+          visibleCards[currIdx - gridCols]?.focus();
+          return;
+        }
+      } else if (e.key === 'ArrowDown') {
+        if (isControl) {
+          // Move from header buttons down to the first visible card
+          e.preventDefault();
+          if (visibleCards.length > 0) visibleCards[0].focus();
+          return;
+        } else if (cardEl && currIdx + gridCols < visibleCards.length) {
+          e.preventDefault();
+          visibleCards[currIdx + gridCols].focus();
+          return;
+        }
+      } else if (e.key === 'ArrowRight') {
+        if (isControl) {
+          const cIdx = controls.indexOf(activeEl);
+          if (cIdx !== -1 && cIdx < controls.length - 1) {
+            e.preventDefault();
+            controls[cIdx + 1].focus();
+          }
+          return;
+        } else if (cardEl && currIdx < visibleCards.length - 1) {
+          e.preventDefault();
+          visibleCards[currIdx + 1].focus();
+          return;
+        }
+      } else if (e.key === 'ArrowLeft') {
+        if (isControl) {
+          const cIdx = controls.indexOf(activeEl);
+          if (cIdx > 0) {
+            e.preventDefault();
+            controls[cIdx - 1].focus();
+          }
+          return;
+        } else if (cardEl && currIdx > 0) {
+          e.preventDefault();
+          visibleCards[currIdx - 1].focus();
+          return;
+        }
+      } else if (e.key === 'Enter') {
+        if (cardEl && !activeEl.classList.contains('mini-btn')) {
+          const cid = parseInt(cardEl.dataset.id, 10);
+          if (!isNaN(cid)) {
+            setFocus(cid);
+            e.preventDefault();
+          }
+        }
+      }
+    });
+
+    function initSortable() {
+      const grid = document.getElementById('grid');
+      if (typeof Sortable === 'undefined') return;
+      sortableInstance = new Sortable(grid, {
+        animation: 250,
+        handle: '.drag-handle, .cam-name',
+        draggable: '.cam-card',
+        ghostClass: 'sortable-ghost',
+        chosenClass: 'sortable-chosen',
+        dragClass: 'sortable-drag',
+        filter: '.mini-btn',
+        preventOnFilter: true,
+        onEnd: () => {
+          saveCameraOrder();
+        }
+      });
+    }
+
+    function renderGrid() {
+      const grid = document.getElementById('grid');
+      document.body.classList.toggle('has-focused-cam', focusedId !== null);
+      const liveCount = cameras.filter(c => c.status === 'live').length;
+      document.getElementById('summaryPill').textContent = `${liveCount} Live / ${cameras.length} Total`;
+
+      const visible = cameras.filter(c => {
+        if (focusedId === c.id) return true;
+        if (dashboardView === 'custom') {
+          return stFavorites.cameras.includes(c.name);
+        }
+        const isHidden = (stFavorites.hiddenCameras || []).includes(c.name);
+        if (isHidden && !showHiddenCameras) return false;
+        if (hideOffline && c.status !== 'live') return false;
+        return true;
+      });
+      const visibleSet = new Set(visible.map(c => c.id));
+
+      // Remove cards no longer in view (and clear any empty banner)
+      const emptyBanner = document.getElementById('camEmptyBanner');
+      if (emptyBanner) emptyBanner.remove();
+      Array.from(grid.children).forEach(child => {
+        const cid = parseInt(child.dataset.id, 10);
+        if (!visibleSet.has(cid)) {
+          child.remove();
+          renderedIds.delete(cid);
+        }
+      });
+
+      if (visible.length === 0 && dashboardView === 'custom' && cameras.length > 0) {
+        const banner = document.createElement('div');
+        banner.id = 'camEmptyBanner';
+        banner.style.cssText = 'grid-column: 1 / -1; text-align:center; padding:48px 20px; color:var(--muted);';
+        banner.innerHTML = '<div style="font-size:15px;margin-bottom:12px;">No favorite cameras pinned to your Custom Home yet.</div><button onclick="setDashboardView(\'full\')">Switch to Full Dashboard &amp; tap &#9733; on cameras</button>';
+        grid.appendChild(banner);
+        return;
+      }
+
+      // Sort visible according to saved order
+      const orderedVisible = sortCamerasBySavedOrder(visible);
+
+      orderedVisible.forEach(cam => {
+        let card = document.getElementById('cam-card-' + cam.id);
+        if (!card) {
+          card = document.createElement('div');
+          card.id = 'cam-card-' + cam.id;
+          card.className = 'cam-card';
+          card.dataset.id = cam.id;
+          card.tabIndex = 0;
+          card.onclick = () => setFocus(cam.id);
+          grid.appendChild(card);
+          renderedIds.add(cam.id);
+        } else {
+          card.onclick = () => setFocus(cam.id);
+        }
+
+        card.tabIndex = focusedId !== null ? -1 : 0;
+        card.classList.toggle('focused', focusedId === cam.id);
+
+        const isLive = cam.status === 'live';
+        const resLabel = cam.width && cam.height ? `${cam.width}x${cam.height}` : '';
+        const fpsLabel = cam.fps ? `${cam.fps} fps` : '';
+
+        let canvasEl = card.querySelector('canvas');
+        if (isLive && !canvasEl) {
+          card.innerHTML = `
+            <canvas id="cam-canvas-${cam.id}"></canvas>
+            <div class="cam-overlay-top">
+              <div class="cam-title-group">
+                <span class="drag-handle" title="Drag to reorder feed">⠿</span>
+                <span class="cam-name"></span>
+                <button class="cam-card-btn cam-star-btn" title="Pin to Custom Home">&#9734;</button>
+                <button class="cam-card-btn cam-hide-btn" title="Hide this camera">&#10005;</button>
+              </div>
+              <div class="badges"></div>
+            </div>
+            <div class="cam-overlay-bottom">
+              <button class="mini-btn" onclick="retryCamera(${cam.id}, event)">Reconnect</button>
+            </div>
+          `;
+        } else if (!isLive && canvasEl) {
+          card.innerHTML = '';
+          canvasEl = null;
+        }
+
+        if (!isLive && !card.querySelector('.cam-placeholder')) {
+          card.innerHTML = `
+            <div class="cam-overlay-top">
+              <div class="cam-title-group">
+                <span class="drag-handle" title="Drag to reorder feed">⠿</span>
+                <span class="cam-name"></span>
+                <button class="cam-card-btn cam-star-btn" title="Pin to Custom Home">&#9734;</button>
+                <button class="cam-card-btn cam-hide-btn" title="Hide this camera">&#10005;</button>
+              </div>
+              <div class="badges"></div>
+            </div>
+            <div class="cam-placeholder">
+              <div>Camera is currently ${cam.status}</div>
+              <button class="mini-btn" tabindex="0" onclick="retryCamera(${cam.id}, event)">Retry Stream</button>
+            </div>
+          `;
+          card.onclick = () => setFocus(cam.id);
+        }
+
+        const nameEl = card.querySelector('.cam-name');
+        if (nameEl) nameEl.textContent = cam.name;
+
+        const starBtn = card.querySelector('.cam-star-btn');
+        if (starBtn) {
+          const isCamFav = stFavorites.cameras.includes(cam.name);
+          starBtn.classList.toggle('starred', isCamFav);
+          starBtn.innerHTML = isCamFav ? '&#9733;' : '&#9734;';
+          starBtn.onclick = (ev) => { ev.stopPropagation(); toggleFavoriteCamera(cam.name); };
+        }
+        const hideBtn = card.querySelector('.cam-hide-btn');
+        if (hideBtn) {
+          const isCamHidden = (stFavorites.hiddenCameras || []).includes(cam.name);
+          hideBtn.classList.toggle('hidden-cam', isCamHidden);
+          hideBtn.title = isCamHidden ? 'Unhide this camera' : 'Hide this camera';
+          hideBtn.innerHTML = isCamHidden ? '&#8634;' : '&#10005;';
+          hideBtn.onclick = (ev) => { ev.stopPropagation(); toggleHiddenCamera(cam.name); };
+        }
+
+        updateBadges(card, cam, resLabel, fpsLabel);
+      });
+
+      if (!sortableInstance) {
+        initSortable();
+      }
+    }
+
+    function updateBadges(card, cam, resLabel, fpsLabel) {
+      const badgesEl = card.querySelector('.badges');
+      if (!badgesEl) return;
+
+      const lastReceived = lastFrameAtClient.get(cam.id) || 0;
+      const isStale = cam.status === 'live' && lastReceived > 0 && (Date.now() - lastReceived > 5000);
+
+      badgesEl.innerHTML = `
+        ${resLabel ? `<span class="badge meta">${resLabel}</span>` : ''}
+        ${fpsLabel && !isStale ? `<span class="badge meta">${fpsLabel}</span>` : ''}
+        ${isStale ? `<span class="badge stale">BUFFERING</span>` : `<span class="badge ${cam.status}">${cam.status}</span>`}
+      `;
+    }
+
+    const lastPaintAt = new Map();
+    const GRID_FRAME_INTERVAL_MS = 900;
+
+    // Connect binary WebSocket
+    function connectWs() {
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${proto}//${location.host}/ws`;
+
+      ws = new WebSocket(wsUrl);
+      ws.binaryType = 'arraybuffer';
+
+      ws.onopen = () => {
+        document.getElementById('cdpDot').classList.remove('disconnected');
+      };
+
+      ws.onmessage = async (event) => {
+        // 1. Binary video frame
+        if (event.data instanceof ArrayBuffer) {
+          const view = new Uint8Array(event.data);
+          if (view.length < 2) return;
+          const camId = view[0];
+          const now = Date.now();
+          lastFrameAtClient.set(camId, now);
+
+          if (document.hidden) return;
+          if (focusedId !== null && focusedId !== camId) return;
+
+          const canvas = document.getElementById('cam-canvas-' + camId);
+          if (!canvas) return;
+          if (focusedId === null && now - (lastPaintAt.get(camId) || 0) < GRID_FRAME_INTERVAL_MS) return;
+          if (canvas._decoding) return;
+
+          lastPaintAt.set(camId, now);
+          canvas._decoding = true;
+          const jpegBytes = new Uint8Array(event.data, 1);
+          const blob = new Blob([jpegBytes], { type: 'image/jpeg' });
+          if (window.createImageBitmap) {
+            try {
+              const bmp = await createImageBitmap(blob);
+              if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+                canvas.width = bmp.width;
+                canvas.height = bmp.height;
+              }
+              const ctx = canvas._ctx || (canvas._ctx = canvas.getContext('2d', { alpha: false }));
+              ctx.drawImage(bmp, 0, 0);
+              bmp.close(); // Immediate GPU memory cleanup
+            } catch {} finally {
+              canvas._decoding = false;
+            }
+          } else {
+            // Fallback for older browsers
+            let img = canvas._imgFallback;
+            if (!img) {
+              img = new Image();
+              canvas._imgFallback = img;
+              img.onload = () => {
+                if (canvas.width !== img.width || canvas.height !== img.height) {
+                  canvas.width = img.width;
+                  canvas.height = img.height;
+                }
+                const ctx = canvas._ctx || (canvas._ctx = canvas.getContext('2d', { alpha: false }));
+                ctx.drawImage(img, 0, 0);
+                URL.revokeObjectURL(img.src);
+                canvas._decoding = false;
+              };
+              img.onerror = () => { canvas._decoding = false; };
+            }
+            img.src = URL.createObjectURL(blob);
+          }
+          return;
+        }
+
+        // 2. Text status update
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'status') {
+            document.getElementById('cdpDot').classList.toggle('disconnected', !msg.cdpConnected);
+            cameras = msg.cameras || [];
+            renderGrid();
+          }
+        } catch {}
+      };
+
+      ws.onclose = () => {
+        document.getElementById('cdpDot').classList.add('disconnected');
+        reconnectTimer = setTimeout(connectWs, 1500);
+      };
+
+      ws.onerror = () => {
+        try { ws.close(); } catch {}
+      };
+    }
+
+    setInterval(() => {
+      const now = Date.now();
+      cameras.forEach(cam => {
+        const isHidden = (stFavorites.hiddenCameras || []).includes(cam.name);
+        if (isHidden) return;
+        if (dashboardView === 'custom' && !stFavorites.cameras.includes(cam.name)) return;
+
+        if (cam.status === 'error' || cam.status === 'connecting') {
+          if (!cam._downSince) cam._downSince = now;
+          if (now - cam._downSince > 20000 && !cam._autoRetried) {
+            cam._autoRetried = true;
+            retryCamera(cam.id);
+            setTimeout(() => { cam._autoRetried = false; }, 30000);
+          }
+          return;
+        }
+        cam._downSince = 0;
+
+        if (cam.status !== 'live') return;
+        const last = lastFrameAtClient.get(cam.id);
+        const card = document.getElementById('cam-card-' + cam.id);
+        if (card && last) {
+          const resLabel = cam.width && cam.height ? `${cam.width}x${cam.height}` : '';
+          const fpsLabel = cam.fps ? `${cam.fps} fps` : '';
+          updateBadges(card, cam, resLabel, fpsLabel);
+
+          if (now - last > 15000 && !cam._autoRetried) {
+            cam._autoRetried = true;
+            retryCamera(cam.id);
+            setTimeout(() => { cam._autoRetried = false; }, 15000);
+          }
+        }
+      });
+    }, 1000);
+
+    // Auto-focus Retry Disconnected button on startup for TV remote ease
+    setTimeout(() => {
+      document.getElementById('retryAllBtn')?.focus();
+    }, 500);
+
+    document.getElementById('hideOfflineBtn').classList.toggle('active', hideOffline);
+    connectWs();
+
+    // --- SmartThings + Favorites + Custom Home Integration ---
+    let stDevices = [];
+    let stFavorites = { cameras: [], devices: [], hiddenCameras: [] };
+    let smartMode = localStorage.getItem('cam_smart_mode') || 'all';
+    let dashboardView = localStorage.getItem('cam_dashboard_view') || 'full';
+    let showHiddenCameras = false;
+    let smartPanelOpen = localStorage.getItem('cam_smart_open') !== 'false';
+
+    function updateHiddenButton() {
+      const count = (stFavorites.hiddenCameras || []).length;
+      const btn = document.getElementById('showHiddenBtn');
+      if (!btn) return;
+      btn.style.display = count > 0 ? '' : 'none';
+      btn.textContent = showHiddenCameras ? `Hide Hidden (${count})` : `Show Hidden (${count})`;
+      btn.classList.toggle('active', showHiddenCameras);
+    }
+
+    function toggleShowHidden() {
+      showHiddenCameras = !showHiddenCameras;
+      updateHiddenButton();
+      renderGrid();
+    }
+
+    function setDashboardView(view) {
+      dashboardView = view;
+      localStorage.setItem('cam_dashboard_view', view);
+      document.getElementById('viewCustomBtn')?.classList.toggle('active', view === 'custom');
+      document.getElementById('viewFullBtn')?.classList.toggle('active', view === 'full');
+      renderGrid();
+    }
+
+    async function saveFavorites() {
+      try {
+        await fetch('/api/favorites', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(stFavorites),
+        });
+      } catch {}
+    }
+
+    async function toggleFavoriteCamera(camName) {
+      const idx = stFavorites.cameras.indexOf(camName);
+      if (idx === -1) stFavorites.cameras.push(camName);
+      else stFavorites.cameras.splice(idx, 1);
+      renderGrid();
+      await saveFavorites();
+    }
+
+    async function toggleHiddenCamera(camName) {
+      stFavorites.hiddenCameras = stFavorites.hiddenCameras || [];
+      const idx = stFavorites.hiddenCameras.indexOf(camName);
+      if (idx === -1) stFavorites.hiddenCameras.push(camName);
+      else stFavorites.hiddenCameras.splice(idx, 1);
+      updateHiddenButton();
+      renderGrid();
+      await saveFavorites();
+    }
+
+    function applySmartPanelVisibility() {
+      const panel = document.getElementById('smartPanel');
+      const btn = document.getElementById('smartToggleBtn');
+      panel.classList.toggle('hidden', !smartPanelOpen);
+      btn.classList.toggle('active', smartPanelOpen);
+    }
+
+    function toggleSmartPanel() {
+      smartPanelOpen = !smartPanelOpen;
+      localStorage.setItem('cam_smart_open', smartPanelOpen ? 'true' : 'false');
+      applySmartPanelVisibility();
+    }
+
+    function setSmartMode(mode) {
+      smartMode = mode;
+      localStorage.setItem('cam_smart_mode', mode);
+      document.getElementById('tabFavBtn').classList.toggle('active', mode === 'favorites');
+      document.getElementById('tabAllBtn').classList.toggle('active', mode === 'all');
+      renderSmartDevices();
+      if (mode === 'favorites' && stFavorites.devices.length > 0) {
+        fetchStatusesFor(stFavorites.devices);
+      }
+    }
+
+    async function loadFavorites() {
+      try {
+        const res = await fetch('/api/favorites');
+        if (res.ok) {
+          const parsed = await res.json();
+          stFavorites = {
+            cameras: Array.isArray(parsed.cameras) ? parsed.cameras : [],
+            devices: Array.isArray(parsed.devices) ? parsed.devices : [],
+            hiddenCameras: Array.isArray(parsed.hiddenCameras) ? parsed.hiddenCameras : [],
+          };
+        }
+        updateHiddenButton();
+        if ((stFavorites.cameras.length > 0 || stFavorites.devices.length > 0) && !localStorage.getItem('cam_dashboard_view')) {
+          dashboardView = 'custom';
+        }
+      } catch {}
+    }
+
+    async function toggleFavoriteDevice(id) {
+      const idx = stFavorites.devices.indexOf(id);
+      if (idx === -1) stFavorites.devices.push(id);
+      else stFavorites.devices.splice(idx, 1);
+      renderSmartDevices();
+      try {
+        await fetch('/api/favorites', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(stFavorites),
+        });
+      } catch {}
+    }
+
+    function deviceIcon(d) {
+      const caps = d.capabilities || [];
+      const name = (d.label || '').toLowerCase();
+      if (caps.includes('lock') || name.includes('lock')) return '&#128274;';
+      if (caps.includes('fanSpeed') || name.includes('fan')) return '&#127744;';
+      if (caps.includes('switchLevel') || name.includes('light') || name.includes('lamp') || name.includes('chandelier')) return '&#128161;';
+      return '&#128268;';
+    }
+
+    async function sendSmartCommand(deviceId, capability, command, args = []) {
+      const dev = stDevices.find(d => d.id === deviceId);
+      if (dev) {
+        dev.state = dev.state || {};
+        if (capability === 'switch') dev.state.switch = command;
+        if (capability === 'lock') dev.state.lock = command === 'lock' ? 'locked' : 'unlocked';
+        if (capability === 'switchLevel' && args.length) {
+          dev.state.level = args[0];
+          dev.state.switch = args[0] > 0 ? 'on' : 'off';
+        }
+        renderSmartDevices();
+      }
+      try {
+        const res = await fetch('/api/smartthings/command', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ deviceId, capability, command, args }),
+        });
+        const data = await res.json();
+        if (dev && data.state) {
+          dev.state = data.state;
+          renderSmartDevices();
+        }
+      } catch (e) {
+        console.error('SmartThings command failed', e);
+      }
+    }
+
+    async function fetchStatusesFor(ids) {
+      if (!ids || ids.length === 0) return;
+      try {
+        const res = await fetch('/api/smartthings/statuses', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ids }),
+        });
+        const data = await res.json();
+        if (data && data.statuses) {
+          for (const d of stDevices) {
+            if (data.statuses[d.id]) d.state = data.statuses[d.id];
+          }
+          renderSmartDevices();
+        }
+      } catch {}
+    }
+
+    async function refreshSmartThings(force = false) {
+      const btn = document.getElementById('stRefreshBtn');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch('/api/smartthings/devices' + (force ? '?refresh=1' : ''));
+        const data = await res.json();
+        if (Array.isArray(data.devices)) {
+          stDevices = data.devices;
+          renderSmartDevices();
+          const toFetch = smartMode === 'favorites' && stFavorites.devices.length > 0
+            ? stFavorites.devices
+            : stDevices.filter(d => !d.state || !d.state.ts || (Date.now() - d.state.ts > 45000)).map(d => d.id);
+          if (toFetch.length > 0) fetchStatusesFor(toFetch);
+        }
+      } catch (e) {
+        document.getElementById('smartList').innerHTML = `<div class="st-empty">Failed to load SmartThings devices.</div>`;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function renderSmartDevices() {
+      const listEl = document.getElementById('smartList');
+      const query = (document.getElementById('smartSearch')?.value || '').trim().toLowerCase();
+      let items = stDevices;
+      if (smartMode === 'favorites') {
+        items = items.filter(d => stFavorites.devices.includes(d.id));
+      }
+      if (query) {
+        items = items.filter(d => (d.label || '').toLowerCase().includes(query));
+      }
+      if (items.length === 0) {
+        listEl.innerHTML = smartMode === 'favorites'
+          ? '<div class="st-empty">No favorite devices yet.<br>Switch to <b>All Devices</b> and tap &#9733; on your most-used devices to pin them here.</div>'
+          : '<div class="st-empty">No matching devices found.</div>';
+        return;
+      }
+      listEl.innerHTML = '';
+      for (const d of items) {
+        const isFav = stFavorites.devices.includes(d.id);
+        const st = d.state || {};
+        const isLock = d.capabilities.includes('lock');
+        const isOn = st.switch === 'on';
+        const isLocked = st.lock === 'locked';
+        const card = document.createElement('div');
+        card.className = 'st-card' + (isOn ? ' is-on' : '') + (isLocked ? ' is-locked' : '');
+
+        const row = document.createElement('div');
+        row.className = 'st-row';
+
+        const starBtn = document.createElement('button');
+        starBtn.className = 'st-star' + (isFav ? ' starred' : '');
+        starBtn.innerHTML = isFav ? '&#9733;' : '&#9734;';
+        starBtn.title = isFav ? 'Remove from Favorites' : 'Add to Favorites';
+        starBtn.onclick = () => toggleFavoriteDevice(d.id);
+
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'st-name';
+        nameSpan.innerHTML = `${deviceIcon(d)} ${d.label}`;
+
+        const actBtn = document.createElement('button');
+        if (isLock) {
+          const nextCmd = isLocked ? 'unlock' : 'lock';
+          actBtn.className = 'st-toggle ' + (isLocked ? 'locked' : 'unlocked');
+          actBtn.textContent = st.lock ? (isLocked ? 'Locked' : 'Unlocked') : 'Lock';
+          actBtn.onclick = () => sendSmartCommand(d.id, 'lock', nextCmd);
+        } else {
+          const nextCmd = isOn ? 'off' : 'on';
+          actBtn.className = 'st-toggle ' + (isOn ? 'on' : '');
+          actBtn.textContent = st.switch ? (isOn ? 'ON' : 'OFF') : 'Toggle';
+          actBtn.onclick = () => sendSmartCommand(d.id, 'switch', nextCmd);
+        }
+
+        row.appendChild(starBtn);
+        row.appendChild(nameSpan);
+        row.appendChild(actBtn);
+        card.appendChild(row);
+
+        if (d.capabilities.includes('switchLevel')) {
+          const slider = document.createElement('input');
+          slider.type = 'range';
+          slider.min = 0;
+          slider.max = 100;
+          slider.value = typeof st.level === 'number' ? st.level : (isOn ? 100 : 0);
+          slider.className = 'st-slider';
+          slider.onchange = () => sendSmartCommand(d.id, 'switchLevel', 'setLevel', [Number(slider.value)]);
+          card.appendChild(slider);
+        }
+
+        listEl.appendChild(card);
+      }
+    }
+
+    async function loadThermostat() {
+      try {
+        const res = await fetch('/api/googlehome/thermostat');
+        const data = await res.json();
+        const box = document.getElementById('thermoBox');
+        const sub = document.getElementById('thermoSub');
+        if (data && data.ok) {
+          box.style.display = 'flex';
+          const target = data.high ? `${data.low}°–${data.high}°` : (data.low ? `${data.low}°` : '--');
+          const indoor = data.indoor ? `Indoor ${data.indoor}°` : '';
+          sub.textContent = `${target}${indoor ? ' · ' + indoor : ''}`;
+        }
+      } catch {}
+    }
+
+    async function adjustThermostat(delta) {
+      const sub = document.getElementById('thermoSub');
+      if (sub) sub.textContent = 'Updating...';
+      try {
+        const res = await fetch('/api/googlehome/thermostat/adjust', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ delta }),
+        });
+        const data = await res.json();
+        if (data && data.ok) {
+          const target = data.high ? `${data.low}°–${data.high}°` : (data.low ? `${data.low}°` : '--');
+          const indoor = data.indoor ? `Indoor ${data.indoor}°` : '';
+          sub.textContent = `${target}${indoor ? ' · ' + indoor : ''}`;
+        } else {
+          await loadThermostat();
+        }
+      } catch {
+        await loadThermostat();
+      }
+    }
+
+    (async () => {
+      applySmartPanelVisibility();
+      await loadFavorites();
+      setDashboardView(dashboardView);
+      setSmartMode(smartMode);
+      loadThermostat();
+      setInterval(loadThermostat, 20000);
+      await refreshSmartThings(false);
+    })();
+
+    // Global Pull-to-Refresh across any screen (Header, Grid, Custom Home, Fullscreen Cam, SmartThings)
+    (() => {
+      const pill = document.getElementById('ptrPill');
+      const THRESHOLD = 90;
+      let startX = 0;
+      let startY = 0;
+      let pulling = false;
+      let ready = false;
+      let scrollEl = null;
+
+      function resetPill() {
+        pulling = false;
+        ready = false;
+        pill.classList.remove('ready');
+        pill.style.opacity = '0';
+        pill.style.transform = 'translate(-50%, -80px)';
+      }
+
+      document.addEventListener('touchstart', (e) => {
+        if (e.touches.length !== 1) return;
+        const target = e.target;
+        if (target.closest('input, select, button, .drag-handle')) return;
+        scrollEl = target.closest('.grid-scroll, .smart-list');
+        if (scrollEl && scrollEl.scrollTop > 2) return;
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        pulling = true;
+        ready = false;
+      }, { passive: true });
+
+      document.addEventListener('touchmove', (e) => {
+        if (!pulling || e.touches.length !== 1) return;
+        if (scrollEl && scrollEl.scrollTop > 2) { resetPill(); return; }
+        const dx = e.touches[0].clientX - startX;
+        const dy = e.touches[0].clientY - startY;
+        if (Math.abs(dx) > Math.abs(dy) && dy < 20) { resetPill(); return; }
+        if (dy <= 14) {
+          pill.style.opacity = '0';
+          pill.style.transform = 'translate(-50%, -80px)';
+          ready = false;
+          return;
+        }
+        const offset = Math.min(dy * 0.45, 58) - 10;
+        const progress = Math.min(dy / THRESHOLD, 1);
+        ready = dy >= THRESHOLD;
+        pill.style.opacity = String(0.35 + 0.65 * progress);
+        pill.style.transform = `translate(-50%, ${offset}px)`;
+        pill.classList.toggle('ready', ready);
+        pill.textContent = ready ? '↻ Release to refresh' : '↓ Pull down to refresh';
+      }, { passive: true });
+
+      document.addEventListener('touchend', () => {
+        if (!pulling) return;
+        if (ready) {
+          pulling = false;
+          pill.classList.add('ready');
+          pill.style.opacity = '1';
+          pill.style.transform = 'translate(-50%, 12px)';
+          pill.textContent = '⟳ Refreshing...';
+          setTimeout(() => location.reload(), 120);
+        } else {
+          resetPill();
+        }
+      }, { passive: true });
+
+      document.addEventListener('touchcancel', resetPill, { passive: true });
+    })();
+  </script>
+</body>
+</html>

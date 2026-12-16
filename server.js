@@ -1,0 +1,957 @@
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+
+let WebSocketServer;
+let WebSocket;
+try {
+  const wsPkg = require('ws');
+  WebSocketServer = wsPkg.WebSocketServer;
+  WebSocket = wsPkg.WebSocket || wsPkg;
+} catch {
+  const wsPkg = require(path.join(__dirname, 'node_modules', 'ws'));
+  WebSocketServer = wsPkg.WebSocketServer;
+  WebSocket = wsPkg.WebSocket || wsPkg;
+}
+
+const PORT = 8090;
+const CDP_PORT = 9222;
+const GRID_URL = 'https://home.google.com/home/1-4b37d4d7bbb6f49933d0e000f33255bb8fda68f990f974169fb8cc8dd9bbef91/cameras/grid';
+const HUB_MAX_URL = 'https://home.google.com/home/1-4b37d4d7bbb6f49933d0e000f33255bb8fda68f990f974169fb8cc8dd9bbef91/cameras/list/1-460fe006a31eb78fccd45bbcabd22c76ffbd674fa4d2e5e305fa068164ec21d2';
+
+const cameras = new Map();
+const mjpegClients = new Map();
+const sseClients = new Set();
+const wsClients = new Set();
+let focusedCameraId = null;
+
+let cdpWs = null;
+let gridSessionId = null;
+let hubSessionId = null;
+let cdpConnected = false;
+let msgId = 1000;
+const pendingCdpCalls = new Map();
+
+function cdpCall(sessionId, method, params = {}) {
+  return new Promise((resolve, reject) => {
+    if (!cdpWs || cdpWs.readyState !== 1 /* OPEN */ || !sessionId) {
+      return reject(new Error('CDP not connected'));
+    }
+    const id = msgId++;
+    pendingCdpCalls.set(id, { resolve, reject });
+    try {
+      cdpWs.send(JSON.stringify({ sessionId, id, method, params }));
+    } catch (e) {
+      pendingCdpCalls.delete(id);
+      reject(e);
+      return;
+    }
+    setTimeout(() => {
+      if (pendingCdpCalls.has(id)) {
+        pendingCdpCalls.delete(id);
+        reject(new Error('CDP call timeout: ' + method));
+      }
+    }, 12000);
+  });
+}
+
+function cdpSend(sessionId, method, params = {}) {
+  if (!cdpWs || cdpWs.readyState !== 1 /* OPEN */ || !sessionId) return;
+  cdpWs.send(JSON.stringify({ sessionId, id: msgId++, method, params }));
+}
+
+function totalActiveViewers() {
+  let count = wsClients.size + sseClients.size;
+  for (const set of mjpegClients.values()) count += set.size;
+  return count;
+}
+
+function getFocusedCameraIds() {
+  const ids = [];
+  for (const ws of wsClients) {
+    if (typeof ws.focusedId === 'number' && !ids.includes(ws.focusedId)) {
+      ids.push(ws.focusedId);
+    }
+  }
+  return ids;
+}
+
+function getStatusPayload() {
+  const list = Array.from(cameras.values()).map((c) => ({
+    id: c.id,
+    name: c.name,
+    status: c.status,
+    width: c.width,
+    height: c.height,
+    fps: c.fps || 0,
+    lastFrameAt: c.lastFrameAt || 0,
+  }));
+  return {
+    type: 'status',
+    cdpConnected,
+    activeViewers: totalActiveViewers(),
+    cameras: list,
+  };
+}
+
+function broadcastStatus() {
+  const payloadObj = getStatusPayload();
+  const jsonStr = JSON.stringify(payloadObj);
+
+  for (const ws of wsClients) {
+    if (ws.readyState === 1 /* OPEN */) {
+      try { ws.send(jsonStr); } catch {}
+    }
+  }
+
+  if (sseClients.size > 0) {
+    const sseMsg = `data: ${jsonStr}\n\n`;
+    for (const res of sseClients) {
+      try { res.write(sseMsg); } catch { sseClients.delete(res); }
+    }
+  }
+}
+
+function pushJpegFrame(camId, base64Jpeg, customMeta) {
+  const buf = Buffer.from(base64Jpeg, 'base64');
+  let cam = cameras.get(camId);
+  if (!cam) {
+    cam = {
+      id: camId,
+      name: customMeta?.name || `Camera ${camId + 1}`,
+      status: 'live',
+      width: customMeta?.width || 0,
+      height: customMeta?.height || 0,
+      fps: 0,
+      lastFrameAt: 0,
+      jpegBuffer: buf,
+      _frameCount: 0,
+      _lastFpsTick: Date.now(),
+    };
+    cameras.set(camId, cam);
+  }
+  if (customMeta) {
+    if (customMeta.width) cam.width = customMeta.width;
+    if (customMeta.height) cam.height = customMeta.height;
+    if (customMeta.name) cam.name = customMeta.name;
+  }
+  cam.status = 'live';
+  cam.jpegBuffer = buf;
+  const now = Date.now();
+  cam.lastFrameAt = now;
+  cam._frameCount = (cam._frameCount || 0) + 1;
+  if (now - (cam._lastFpsTick || now) >= 2000) {
+    cam.fps = Math.round((cam._frameCount * 1000) / (now - cam._lastFpsTick));
+    cam._frameCount = 0;
+    cam._lastFpsTick = now;
+  }
+
+  if (wsClients.size > 0) {
+    const packet = Buffer.allocUnsafe(1 + buf.length);
+    packet[0] = camId;
+    buf.copy(packet, 1);
+
+    for (const ws of wsClients) {
+      if (ws.readyState === 1 /* OPEN */) {
+        if (ws.bufferedAmount > 64 * 1024) continue;
+        try { ws.send(packet, { binary: true }); } catch {}
+      }
+    }
+  }
+
+  if (sseClients.size > 0) {
+    const sseFrame = `event: frame\ndata: ${JSON.stringify({ id: camId, b64: base64Jpeg, fps: cam.fps || 0 })}\n\n`;
+    for (const res of sseClients) {
+      try { res.write(sseFrame); } catch { sseClients.delete(res); }
+    }
+  }
+
+  const clients = mjpegClients.get(camId);
+  if (clients && clients.size > 0) {
+    const header = Buffer.from(
+      `--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${buf.length}\r\n\r\n`
+    );
+    const footer = Buffer.from('\r\n');
+    for (const res of clients) {
+      try {
+        res.write(header);
+        res.write(buf);
+        res.write(footer);
+      } catch {
+        clients.delete(res);
+      }
+    }
+  }
+}
+
+function syncViewerConfigToPages() {
+  const hasAnyViewer = totalActiveViewers() > 0;
+  const focusedCamIds = getFocusedCameraIds();
+  const expr = `window.__camBridgeConfig = ${JSON.stringify({
+    active: hasAnyViewer,
+    focusedCamIds,
+  })};`;
+  if (gridSessionId) cdpSend(gridSessionId, 'Runtime.evaluate', { expression: expr });
+  if (hubSessionId) cdpSend(hubSessionId, 'Runtime.evaluate', { expression: expr });
+}
+
+const PRE_INJECT_SCRIPT = `
+(() => {
+  if (window.__blobPatched) return;
+  window.__blobPatched = true;
+
+  // Prevent premature blob revocation under CPU load
+  const origRevoke = URL.revokeObjectURL;
+  URL.revokeObjectURL = function(url) {
+    setTimeout(() => {
+      try { origRevoke.call(URL, url); } catch {}
+    }, 60000);
+  };
+
+  // Prevent background tab throttling in headless mode
+  try {
+    Object.defineProperty(document, 'hidden', { get: () => false, configurable: true });
+    Object.defineProperty(document, 'visibilityState', { get: () => 'visible', configurable: true });
+  } catch {}
+})();
+`;
+
+// INJECT SCRIPT FOR MULTI-CAMERA GRID
+const INJECT_SCRIPT_GRID = `
+(() => {
+  if (window.__camIntervals) window.__camIntervals.forEach(clearInterval);
+  window.__camIntervals = [];
+  window.__camBridgeConfig = { active: true, focusedCameraId: null };
+
+  const canvases = new Map();
+  function getCanvas(w, h) {
+    const key = w + 'x' + h;
+    if (!canvases.has(key)) {
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      canvases.set(key, { c, ctx: c.getContext('2d', { alpha: false, willReadFrequently: true }) });
+    }
+    return canvases.get(key);
+  }
+
+  function scanCameras() {
+    const players = Array.from(document.querySelectorAll('ghw-mini-player'));
+    const meta = players.map((mp, idx) => {
+      // Skip camera 6 (Living Room display) in grid metadata if it's handled by dedicated Hub Max tab
+      const rawName = mp.querySelector('.footer-name')?.innerText?.trim() || ('Camera ' + (idx + 1));
+      const v = mp.querySelector('video');
+      const statusText = (mp.querySelector('.camera-status')?.innerText || '').toLowerCase();
+      const idleText = (mp.querySelector('ghw-player-idle-details')?.innerText || '').toLowerCase();
+      const vw = v ? v.videoWidth : 0;
+      const vh = v ? v.videoHeight : 0;
+      const ready = v ? v.readyState : 0;
+      let status = 'connecting';
+      if (vw > 0 && ready >= 2) status = 'live';
+      else if (statusText.includes('offline') || idleText.includes('offline')) status = 'offline';
+      else if (idleText.includes('couldn') || idleText.includes('error') || idleText.includes('unavailable')) status = 'error';
+
+      return { id: idx, name: rawName, status, width: vw, height: vh };
+    });
+
+    if (typeof window.__camBridge === 'function') {
+      window.__camBridge(JSON.stringify({ type: 'meta', cameras: meta }));
+    }
+  }
+
+  window.__retryAllCameras = function() {
+    const dialogBtn = document.querySelector('button[aria-label*="watching" i], button[aria-label*="Continue" i], .mat-dialog-actions button');
+    if (dialogBtn) { try { dialogBtn.click(); } catch {} }
+
+    let retriedCount = 0;
+    const players = Array.from(document.querySelectorAll('ghw-mini-player'));
+    players.forEach((mp) => {
+      const v = mp.querySelector('video');
+      if (v) {
+        v.muted = true;
+        v.play().catch(() => {});
+      }
+      const btns = Array.from(mp.querySelectorAll('button, [role="button"], button.mat-mdc-unelevated-button'));
+      const retryBtn = btns.find(b => {
+        const text = ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')).toLowerCase();
+        return text.includes('retry') || text.includes('refresh') || text.includes('reconnect');
+      });
+      if (retryBtn) {
+        try {
+          retryBtn.click();
+          retryBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+          retriedCount++;
+        } catch {}
+      }
+    });
+    return retriedCount;
+  };
+
+  window.__retryCamera = function(idx) {
+    const players = Array.from(document.querySelectorAll('ghw-mini-player'));
+    const mp = players[idx];
+    if (!mp) return;
+    const v = mp.querySelector('video');
+    if (v) {
+      v.muted = true;
+      v.play().catch(() => {});
+    }
+    const btns = Array.from(mp.querySelectorAll('button, [role="button"], button.mat-mdc-unelevated-button'));
+    const retryBtn = btns.find(b => {
+      const text = ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '')).toLowerCase();
+      return text.includes('retry') || text.includes('refresh') || text.includes('reconnect');
+    });
+    if (retryBtn) {
+      try {
+        retryBtn.click();
+        retryBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      } catch {}
+    }
+  };
+
+  function autoKeepAlive() {
+    window.__retryAllCameras();
+  }
+
+  const lastCaptureTimes = new Map();
+  function captureLoop() {
+    const cfg = window.__camBridgeConfig || { active: true, focusedCameraId: null };
+    if (!cfg.active) return;
+
+    const now = performance.now();
+    const players = Array.from(document.querySelectorAll('ghw-mini-player'));
+    players.forEach((mp, idx) => {
+      const v = mp.querySelector('video');
+      if (!v || v.videoWidth === 0 || v.readyState < 2) return;
+
+      const isFocused = Array.isArray(cfg.focusedCamIds) && cfg.focusedCamIds.includes(idx);
+      const minInterval = isFocused ? 95 : 450;
+      const last = lastCaptureTimes.get(idx) || 0;
+      if (now - last < minInterval) return;
+      lastCaptureTimes.set(idx, now);
+
+      const aspect = v.videoWidth / v.videoHeight;
+      const targetW = isFocused ? Math.min(1280, v.videoWidth) : Math.min(480, v.videoWidth);
+      const targetH = Math.round(targetW / aspect);
+      const { c, ctx } = getCanvas(targetW, targetH);
+      ctx.drawImage(v, 0, 0, targetW, targetH);
+      const dataUrl = c.toDataURL('image/jpeg', isFocused ? 0.8 : 0.6);
+      const b64 = dataUrl.slice(23);
+      if (typeof window.__camBridge === 'function') {
+        window.__camBridge(JSON.stringify({ type: 'frame', id: idx, b64 }));
+      }
+    });
+  }
+
+  window.__camIntervals.push(setInterval(scanCameras, 2000));
+  window.__camIntervals.push(setInterval(autoKeepAlive, 5000));
+  window.__camIntervals.push(setInterval(captureLoop, 60));
+  scanCameras();
+  return 'installed-grid';
+})();
+`;
+
+// INJECT SCRIPT FOR NEST HUB MAX DEDICATED STREAM
+const INJECT_SCRIPT_HUB = `
+(() => {
+  if (window.__hubIntervals) window.__hubIntervals.forEach(clearInterval);
+  window.__hubIntervals = [];
+
+  let canvas = null;
+  let ctx = null;
+  let lastTime = 0;
+
+  function captureHubMax() {
+    const cfg = window.__camBridgeConfig || { active: true, focusedCameraId: null };
+    if (!cfg.active) return;
+
+    const isFocused = Array.isArray(cfg.focusedCamIds) && cfg.focusedCamIds.includes(6);
+    const minInterval = isFocused ? 95 : 300;
+    const now = performance.now();
+    if (now - lastTime < minInterval) return;
+    lastTime = now;
+
+    // Only capture from the actual LIVE stream player, NEVER from history playback
+    const streamPlayer = document.querySelector('ghw-stream-player');
+    const v = streamPlayer?.querySelector('video');
+    const isLive = v && !v.paused && v.videoWidth > 0 && v.readyState >= 2;
+
+    if (isLive) {
+      const targetW = isFocused ? Math.min(1280, v.videoWidth) : 640;
+      const aspect = v.videoWidth / v.videoHeight;
+      const targetH = Math.round(targetW / aspect);
+
+      if (!canvas || canvas.width !== targetW || canvas.height !== targetH) {
+        canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+      }
+
+      ctx.drawImage(v, 0, 0, targetW, targetH);
+      const dataUrl = canvas.toDataURL('image/jpeg', isFocused ? 0.8 : 0.65);
+      const b64 = dataUrl.slice(23);
+
+      if (typeof window.__camBridge === 'function') {
+        window.__camBridge(JSON.stringify({
+          type: 'hub_frame',
+          id: 6,
+          name: 'Living Room display',
+          status: 'live',
+          width: v.videoWidth,
+          height: v.videoHeight,
+          b64
+        }));
+      }
+    } else {
+      // Live stream is not streaming in Google Home Web
+      if (typeof window.__camBridge === 'function') {
+        window.__camBridge(JSON.stringify({
+          type: 'hub_status',
+          id: 6,
+          name: 'Living Room display',
+          status: 'error'
+        }));
+      }
+    }
+  }
+
+  function keepAliveHub() {
+    // If Google Home Web shows the Retry button, auto-click it
+    const streamPlayer = document.querySelector('ghw-single-cam-view');
+    const btns = Array.from(streamPlayer?.querySelectorAll('button') || []);
+    const retryBtn = btns.find(b => b.innerText && b.innerText.includes('Retry'));
+    if (retryBtn) { try { retryBtn.click(); } catch {} }
+  }
+
+  window.__hubIntervals.push(setInterval(captureHubMax, 60));
+  window.__hubIntervals.push(setInterval(keepAliveHub, 3000));
+  return 'installed-hub-v2';
+})();
+`;
+
+async function connectToChromeCdp() {
+  try {
+    const ver = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`)).json();
+    let tabs = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
+
+    // Ensure Grid tab exists
+    let gridTab = tabs.find((t) => t.type === 'page' && t.url.includes('/cameras/grid'));
+    if (!gridTab) {
+      const newRes = await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?${encodeURIComponent(GRID_URL)}`, { method: 'PUT' });
+      gridTab = await newRes.json();
+    }
+
+    // Close any extra tabs (e.g. /devices or /cameras/list/) to free massive memory on Pi
+    for (const t of tabs) {
+      if (t.type === 'page' && t.id !== gridTab.id && !t.url.includes('/cameras/grid')) {
+        try { fetch(`http://127.0.0.1:${CDP_PORT}/json/close/${t.id}`); } catch {}
+      }
+    }
+    let hubTab = null;
+
+    if (!ver.webSocketDebuggerUrl) {
+      setTimeout(connectToChromeCdp, 3000);
+      return;
+    }
+
+    const ws = new WebSocket(ver.webSocketDebuggerUrl);
+    cdpWs = ws;
+
+    ws.onopen = () => {
+      // Attach to Grid Tab
+      if (gridTab) {
+        ws.send(JSON.stringify({
+          id: 101,
+          method: 'Target.attachToTarget',
+          params: { targetId: gridTab.id, flatten: true },
+        }));
+      }
+      // Attach to Hub Max Tab
+      if (hubTab) {
+        ws.send(JSON.stringify({
+          id: 102,
+          method: 'Target.attachToTarget',
+          params: { targetId: hubTab.id, flatten: true },
+        }));
+      }
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+
+        if (msg.id && pendingCdpCalls.has(msg.id)) {
+          const { resolve, reject } = pendingCdpCalls.get(msg.id);
+          pendingCdpCalls.delete(msg.id);
+          if (msg.error) reject(new Error(msg.error.message || 'CDP Error'));
+          else resolve(msg.result);
+          return;
+        }
+
+        // Attached to Grid Tab
+        if (msg.id === 101 && msg.result?.sessionId) {
+          gridSessionId = msg.result.sessionId;
+          console.log('[CDP] Attached to Grid tab');
+          cdpSend(gridSessionId, 'Page.enable');
+          cdpSend(gridSessionId, 'Runtime.enable');
+          cdpSend(gridSessionId, 'Runtime.addBinding', { name: '__camBridge' });
+          cdpSend(gridSessionId, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+          cdpSend(gridSessionId, 'Page.setWebLifecycleState', { state: 'active' });
+          cdpSend(gridSessionId, 'Emulation.setDeviceMetricsOverride', {
+            width: 1920,
+            height: 3200,
+            deviceScaleFactor: 1,
+            mobile: false
+          });
+          cdpSend(gridSessionId, 'Page.addScriptToEvaluateOnNewDocument', { source: PRE_INJECT_SCRIPT });
+          cdpSend(gridSessionId, 'Runtime.evaluate', { expression: PRE_INJECT_SCRIPT });
+
+          // Reload once on initial attach to guarantee PRE_INJECT_SCRIPT is active from HTML head
+          cdpSend(gridSessionId, 'Page.reload');
+
+          setTimeout(() => {
+            cdpSend(gridSessionId, 'Runtime.evaluate', { expression: INJECT_SCRIPT_GRID });
+            cdpConnected = true;
+            syncViewerConfigToPages();
+            broadcastStatus();
+          }, 6000);
+        }
+
+        if (msg.method === 'Page.loadEventFired' && msg.sessionId === gridSessionId) {
+          console.log('[CDP] Grid page reloaded, re-injecting INJECT_SCRIPT_GRID');
+          cdpSend(gridSessionId, 'Emulation.setDeviceMetricsOverride', {
+            width: 1920,
+            height: 3200,
+            deviceScaleFactor: 1,
+            mobile: false
+          });
+          setTimeout(() => {
+            cdpSend(gridSessionId, 'Runtime.evaluate', { expression: INJECT_SCRIPT_GRID });
+            syncViewerConfigToPages();
+          }, 1500);
+        }
+
+        // Attached to Hub Max Tab
+        if (msg.id === 102 && msg.result?.sessionId) {
+          hubSessionId = msg.result.sessionId;
+          console.log('[CDP] Attached to Hub Max tab');
+          cdpSend(hubSessionId, 'Runtime.enable');
+          cdpSend(hubSessionId, 'Page.enable');
+          cdpSend(hubSessionId, 'Runtime.addBinding', { name: '__camBridge' });
+          cdpSend(hubSessionId, 'Emulation.setFocusEmulationEnabled', { enabled: true });
+          cdpSend(hubSessionId, 'Page.setWebLifecycleState', { state: 'active' });
+          setTimeout(() => {
+            cdpSend(hubSessionId, 'Runtime.evaluate', { expression: INJECT_SCRIPT_HUB });
+            syncViewerConfigToPages();
+          }, 400);
+        }
+
+        if (msg.method === 'Target.detachedFromTarget') {
+          if (msg.params?.sessionId === gridSessionId) gridSessionId = null;
+          if (msg.params?.sessionId === hubSessionId) hubSessionId = null;
+          if (!gridSessionId && !hubSessionId) {
+            cdpConnected = false;
+            broadcastStatus();
+            setTimeout(connectToChromeCdp, 2000);
+          }
+        }
+
+        if (msg.method === 'Runtime.bindingCalled' && msg.params?.name === '__camBridge') {
+          const data = JSON.parse(msg.params.payload);
+          if (data.type === 'meta' && Array.isArray(data.cameras)) {
+            for (const item of data.cameras) {
+              if (item.id === 6 && cameras.has(6) && cameras.get(6).status === 'live') {
+                continue; // keep live status from Hub Max tab
+              }
+              let existing = cameras.get(item.id);
+              if (!existing) {
+                existing = {
+                  ...item,
+                  fps: 0,
+                  lastFrameAt: 0,
+                  jpegBuffer: null,
+                  _frameCount: 0,
+                  _lastFpsTick: Date.now(),
+                };
+                cameras.set(item.id, existing);
+              } else {
+                existing.name = item.name;
+                if (item.id !== 6 || existing.status !== 'live') {
+                  existing.status = item.status;
+                  existing.width = item.width;
+                  existing.height = item.height;
+                }
+              }
+            }
+            broadcastStatus();
+          } else if (data.type === 'frame') {
+            pushJpegFrame(data.id, data.b64);
+          } else if (data.type === 'hub_frame') {
+            // Received frame from dedicated Nest Hub Max tab
+            pushJpegFrame(6, data.b64, {
+              name: 'Living Room display',
+              width: data.width,
+              height: data.height,
+            });
+          } else if (data.type === 'hub_status') {
+            let existing = cameras.get(6);
+            if (existing && existing.status !== data.status) {
+              existing.status = data.status;
+              broadcastStatus();
+            }
+          }
+        }
+      } catch {}
+    };
+
+    ws.onclose = () => {
+      cdpConnected = false;
+      gridSessionId = null;
+      hubSessionId = null;
+      cdpWs = null;
+      broadcastStatus();
+      setTimeout(connectToChromeCdp, 3000);
+    };
+
+    ws.onerror = (err) => {
+      console.error('[CDP WS Error]:', err?.message || err);
+      try { ws.close(); } catch {}
+    };
+  } catch (err) {
+    console.error('[CDP Connection Error]:', err?.message || err);
+    cdpConnected = false;
+    setTimeout(connectToChromeCdp, 3000);
+  }
+}
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  res.setHeader('Access-Control-Allow-Origin', '*');
+
+  if (url.pathname === '/' || url.pathname === '/index.html') {
+    const htmlPath = path.join(__dirname, 'index.html');
+    fs.readFile(htmlPath, (err, content) => {
+      if (err) {
+        res.writeHead(500);
+        res.end('Error loading index.html');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+      res.end(content);
+    });
+    return;
+  }
+
+  if (url.pathname === '/sortable.min.js') {
+    const jsPath = path.join(__dirname, 'sortable.min.js');
+    fs.readFile(jsPath, (err, content) => {
+      if (err) { res.writeHead(404); res.end('Not found'); return; }
+      res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=86400' });
+      res.end(content);
+    });
+    return;
+  }
+
+  if (url.pathname === '/manifest.json') {
+    const p = path.join(__dirname, 'manifest.json');
+    fs.readFile(p, (err, content) => {
+      if (err) { res.writeHead(404); res.end(); return; }
+      res.writeHead(200, { 'Content-Type': 'application/manifest+json; charset=utf-8' });
+      res.end(content);
+    });
+    return;
+  }
+
+  if (url.pathname === '/icon.svg') {
+    const p = path.join(__dirname, 'icon.svg');
+    fs.readFile(p, (err, content) => {
+      if (err) { res.writeHead(404); res.end(); return; }
+      res.writeHead(200, { 'Content-Type': 'image/svg+xml' });
+      res.end(content);
+    });
+    return;
+  }
+
+  if (url.pathname === '/api/status') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
+    res.end(JSON.stringify(getStatusPayload()));
+    return;
+  }
+
+  if (url.pathname === '/api/events') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-cache',
+      Connection: 'keep-alive',
+    });
+    sseClients.add(res);
+    syncViewerConfigToPages();
+    broadcastStatus();
+    req.on('close', () => {
+      sseClients.delete(res);
+      syncViewerConfigToPages();
+    });
+    return;
+  }
+
+  const streamMatch = url.pathname.match(/^\/stream\/(\d+)\.mjpg$/);
+  if (streamMatch) {
+    const camId = parseInt(streamMatch[1], 10);
+    res.writeHead(200, {
+      'Content-Type': 'multipart/x-mixed-replace; boundary=frame',
+      'Cache-Control': 'no-cache, no-store, must-revalidate',
+      Pragma: 'no-cache',
+      Connection: 'close',
+    });
+    if (!mjpegClients.has(camId)) mjpegClients.set(camId, new Set());
+    mjpegClients.get(camId).add(res);
+    syncViewerConfigToPages();
+
+    const cam = cameras.get(camId);
+    if (cam && cam.jpegBuffer) {
+      const buf = cam.jpegBuffer;
+      res.write(`--frame\r\nContent-Type: image/jpeg\r\nContent-Length: ${buf.length}\r\n\r\n`);
+      res.write(buf);
+      res.write('\r\n');
+    }
+
+    req.on('close', () => {
+      mjpegClients.get(camId)?.delete(res);
+      syncViewerConfigToPages();
+    });
+    return;
+  }
+
+  const snapMatch = url.pathname.match(/^\/snapshot\/(\d+)\.jpg$/);
+  if (snapMatch) {
+    const camId = parseInt(snapMatch[1], 10);
+    const cam = cameras.get(camId);
+    if (cam && cam.jpegBuffer) {
+      res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-cache' });
+      res.end(cam.jpegBuffer);
+    } else {
+      res.writeHead(404);
+      res.end('No frame');
+    }
+    return;
+  }
+
+  if (url.pathname === '/api/focus' && req.method === 'POST') {
+    const idParam = url.searchParams.get('id');
+    focusedCameraId = idParam !== null && idParam !== '' ? parseInt(idParam, 10) : null;
+    syncViewerConfigToPages();
+    broadcastStatus();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, focusedCameraId }));
+    return;
+  }
+
+  if (url.pathname === '/api/retry' && req.method === 'POST') {
+    const idParam = url.searchParams.get('id');
+    const forceReload = url.searchParams.get('reload') === '1';
+
+    if (gridSessionId) {
+      if (idParam === 'all') {
+        if (forceReload) {
+          console.log('[API Retry] Force reload requested, reloading Grid tab...');
+          cdpSend(gridSessionId, 'Page.reload');
+        } else {
+          const expr = `(typeof window.__retryAllCameras === 'function') ? window.__retryAllCameras() : 0`;
+          cdpCall(gridSessionId, 'Runtime.evaluate', { expression: expr, returnByValue: true })
+            .then((res) => {
+              const count = res?.result?.value || 0;
+              console.log(`[API Retry] Retried ${count} cameras via buttons`);
+              if (count === 0) {
+                console.log('[API Retry] No retry buttons found; reloading Grid tab...');
+                cdpSend(gridSessionId, 'Page.reload');
+              }
+            })
+            .catch(() => {
+              cdpSend(gridSessionId, 'Page.reload');
+            });
+        }
+      } else {
+        cdpSend(gridSessionId, 'Runtime.evaluate', { expression: `window.__retryCamera && window.__retryCamera(${parseInt(idParam, 10)})` });
+      }
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+
+  if (url.pathname === '/api/exec') {
+    const q = url.searchParams.get('q') || '1+1';
+    cdpCall(gridSessionId, 'Runtime.evaluate', { expression: q, returnByValue: true })
+      .then(r => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(r.result?.value ?? r));
+      })
+      .catch(e => {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: e.message }));
+      });
+    return;
+  }
+
+  if (url.pathname === '/api/diag') {
+    if (!gridSessionId) {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Grid tab not attached' }));
+      return;
+    }
+    let expr = `(() => {
+      const players = Array.from(document.querySelectorAll('ghw-mini-player'));
+      return JSON.stringify(players.map((mp, i) => {
+        const v = mp.querySelector('video');
+        return {
+          idx: i,
+          name: mp.querySelector('.footer-name')?.innerText?.trim(),
+          classes: mp.className,
+          statusText: mp.querySelector('.camera-status')?.innerText,
+          idleText: mp.querySelector('ghw-player-idle-details')?.innerText,
+          video: v ? {
+            paused: v.paused,
+            readyState: v.readyState,
+            videoWidth: v.videoWidth,
+            videoHeight: v.videoHeight,
+            muted: v.muted,
+            currentTime: v.currentTime,
+            hasSrcObject: !!v.srcObject
+          } : null,
+          buttons: Array.from(mp.querySelectorAll('button')).map(b => (b.innerText || b.getAttribute('aria-label') || '').trim()).filter(Boolean)
+        };
+      }));
+    })()`;
+    if (url.searchParams.get('html') === '1') {
+      expr = 'document.querySelector("ghw-mini-player")?.innerHTML || "no player"';
+    }
+    cdpCall(gridSessionId, 'Runtime.evaluate', { expression: expr, returnByValue: true })
+      .then((result) => {
+        const val = result?.result?.value;
+        if (typeof val === 'string' && val.startsWith('{') || typeof val === 'string' && val.startsWith('[')) {
+          try {
+            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
+            res.end(JSON.stringify(JSON.parse(val), null, 2));
+            return;
+          } catch {}
+        }
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache' });
+        res.end(typeof val === 'string' ? val : JSON.stringify(val, null, 2));
+      })
+      .catch((err) => {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message }));
+      });
+    return;
+  }
+
+  if (url.pathname === '/api/debug_shot') {
+    if (!gridSessionId) {
+      res.writeHead(503);
+      res.end('Grid tab not attached');
+      return;
+    }
+    cdpCall(gridSessionId, 'Page.captureScreenshot', { format: 'jpeg', quality: 70 })
+      .then((result) => {
+        if (!result?.data) throw new Error('No screenshot data');
+        const buf = Buffer.from(result.data, 'base64');
+        res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-cache' });
+        res.end(buf);
+      })
+      .catch((err) => {
+        res.writeHead(500);
+        res.end(err.message);
+      });
+    return;
+  }
+
+  res.writeHead(404);
+  res.end('Not found');
+});
+
+// WebSocket Server
+const wss = new WebSocketServer({ server, path: '/ws' });
+
+wss.on('connection', (ws) => {
+  ws.isAlive = true;
+  wsClients.add(ws);
+  syncViewerConfigToPages();
+
+  ws.on('pong', () => { ws.isAlive = true; });
+
+  try {
+    ws.send(JSON.stringify(getStatusPayload()));
+  } catch {}
+
+  // Send initial frame snapshot for all live cameras
+  for (const cam of cameras.values()) {
+    if (cam.jpegBuffer && ws.readyState === 1) {
+      const packet = Buffer.allocUnsafe(1 + cam.jpegBuffer.length);
+      packet[0] = cam.id;
+      cam.jpegBuffer.copy(packet, 1);
+      try { ws.send(packet, { binary: true }); } catch {}
+    }
+  }
+
+  ws.on('message', (message) => {
+    try {
+      const msg = JSON.parse(message.toString());
+      if (msg.type === 'focus') {
+        ws.focusedId = typeof msg.id === 'number' ? msg.id : null;
+        syncViewerConfigToPages();
+      } else if (msg.type === 'retry') {
+        if (gridSessionId) {
+          if (msg.id === 'all') {
+            if (msg.reload) {
+              console.log('[WS Retry] Force reload requested, reloading Grid tab...');
+              cdpSend(gridSessionId, 'Page.reload');
+            } else {
+              const expr = `(typeof window.__retryAllCameras === 'function') ? window.__retryAllCameras() : 0`;
+              cdpCall(gridSessionId, 'Runtime.evaluate', { expression: expr, returnByValue: true })
+                .then((res) => {
+                  const count = res?.result?.value || 0;
+                  console.log(`[WS Retry] Retried ${count} cameras via buttons`);
+                  if (count === 0) {
+                    console.log('[WS Retry] No buttons found; reloading Grid tab...');
+                    cdpSend(gridSessionId, 'Page.reload');
+                  }
+                })
+                .catch(() => cdpSend(gridSessionId, 'Page.reload'));
+            }
+          } else {
+            cdpSend(gridSessionId, 'Runtime.evaluate', { expression: `window.__retryCamera && window.__retryCamera(${parseInt(msg.id, 10)})` });
+          }
+        }
+      }
+    } catch {}
+  });
+
+  ws.on('close', () => {
+    wsClients.delete(ws);
+    syncViewerConfigToPages();
+  });
+
+  ws.on('error', () => {
+    try { ws.terminate(); } catch {}
+    wsClients.delete(ws);
+    syncViewerConfigToPages();
+  });
+});
+
+setInterval(() => {
+  for (const ws of wsClients) {
+    if (ws.isAlive === false) {
+      ws.terminate();
+      wsClients.delete(ws);
+      continue;
+    }
+    ws.isAlive = false;
+    try { ws.ping(); } catch {}
+  }
+}, 15000);
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Camera Dashboard Server listening on http://0.0.0.0:${PORT}`);
+  connectToChromeCdp();
+});

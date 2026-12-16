@@ -1,0 +1,721 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Home Camera Dashboard (Nest &amp; onn.)</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <meta name="theme-color" content="#10141d" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <script src="/sortable.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --card-bg: #131822;
+      --border: #222b3a;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #388bfd;
+      --live: #2ea043;
+      --stale: #d29922;
+      --offline: #6e7681;
+      --error: #f85149;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow-x: hidden;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 10px 16px;
+      background: #10141d;
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      font-size: 16px;
+    }
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--live);
+      box-shadow: 0 0 8px var(--live);
+      transition: background 0.3s ease;
+    }
+    .status-dot.disconnected {
+      background: var(--error);
+      box-shadow: 0 0 8px var(--error);
+    }
+    .summary-pill {
+      font-size: 12px;
+      color: var(--muted);
+      background: rgba(255,255,255,0.05);
+      padding: 4px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+    }
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    button, select {
+      background: #1a2130;
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    button:hover, select:hover {
+      background: #232c40;
+      border-color: #3b4866;
+    }
+    button:focus, button:focus-visible, select:focus, select:focus-visible, .mini-btn:focus, .mini-btn:focus-visible {
+      outline: 3px solid #38bdf8 !important;
+      background: #0284c7 !important;
+      color: #ffffff !important;
+      box-shadow: 0 0 16px rgba(56, 189, 248, 0.9) !important;
+      transform: scale(1.06);
+    }
+    button.active {
+      background: rgba(56, 139, 253, 0.2);
+      border-color: var(--accent);
+      color: #79c0ff;
+    }
+    .grid {
+      flex: 1;
+      display: grid;
+      gap: 10px;
+      padding: 10px;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      align-content: start;
+    }
+    .grid.cols-2 { grid-template-columns: repeat(2, 1fr); }
+    .grid.cols-3 { grid-template-columns: repeat(3, 1fr); }
+    .grid.cols-4 { grid-template-columns: repeat(4, 1fr); }
+    @media (max-width: 768px) {
+      .grid, .grid.cols-2, .grid.cols-3, .grid.cols-4 {
+        grid-template-columns: 1fr;
+      }
+    }
+    .cam-card {
+      position: relative;
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      aspect-ratio: 16 / 9;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      user-select: none;
+      transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.15s ease;
+      touch-action: manipulation;
+    }
+    .cam-card:hover {
+      border-color: #3d4d6a;
+    }
+    .cam-card:focus-visible, .cam-card:focus {
+      outline: 3px solid var(--accent);
+      box-shadow: 0 0 24px rgba(56, 139, 253, 0.7);
+      transform: scale(1.02);
+      z-index: 10;
+    }
+    .cam-card.focused {
+      position: fixed;
+      inset: 54px 0 0 0;
+      z-index: 50;
+      aspect-ratio: auto;
+      border-radius: 0;
+      border: none;
+      background: #000;
+    }
+    .cam-card canvas, .cam-card img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      background: #05070a;
+    }
+    .cam-overlay-top {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      padding: 8px 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: linear-gradient(to bottom, rgba(0,0,0,0.85), transparent);
+      z-index: 5;
+    }
+    .cam-title-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      max-width: 70%;
+    }
+    .drag-handle {
+      cursor: grab;
+      color: var(--muted);
+      font-size: 16px;
+      line-height: 1;
+      padding: 2px 4px;
+      border-radius: 4px;
+      transition: color 0.15s ease, background 0.15s ease;
+    }
+    .drag-handle:hover {
+      color: #fff;
+      background: rgba(255, 255, 255, 0.1);
+    }
+    .drag-handle:active {
+      cursor: grabbing;
+    }
+    .cam-name {
+      font-size: 14px;
+      font-weight: 600;
+      text-shadow: 0 1px 3px rgba(0,0,0,0.9);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      cursor: grab;
+    }
+    .cam-name:active {
+      cursor: grabbing;
+    }
+    .badges {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .badge {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+    }
+    .badge.live { background: rgba(46, 160, 67, 0.85); color: #fff; }
+    .badge.stale { background: rgba(210, 153, 34, 0.9); color: #fff; animation: pulse 1.5s infinite; }
+    .badge.offline { background: rgba(110, 118, 129, 0.75); color: #fff; }
+    .badge.error, .badge.connecting { background: rgba(210, 153, 34, 0.85); color: #fff; }
+    .badge.meta { background: rgba(0, 0, 0, 0.65); color: #c9d1d9; border: 1px solid rgba(255,255,255,0.15); }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.5; }
+    }
+    .cam-placeholder {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      color: var(--muted);
+      font-size: 13px;
+      text-align: center;
+      padding: 20px;
+    }
+    .cam-overlay-bottom {
+      position: absolute;
+      bottom: 8px;
+      right: 10px;
+      display: flex;
+      gap: 6px;
+      opacity: 0;
+      transition: opacity 0.15s ease;
+      z-index: 5;
+    }
+    .cam-card:hover .cam-overlay-bottom, .cam-card.focused .cam-overlay-bottom {
+      opacity: 1;
+    }
+    .mini-btn {
+      background: rgba(15, 20, 30, 0.85);
+      border: 1px solid rgba(255,255,255,0.2);
+      padding: 4px 9px;
+      font-size: 12px;
+      border-radius: 5px;
+      color: #fff;
+      cursor: pointer;
+    }
+    .mini-btn:hover {
+      background: rgba(30, 40, 60, 0.95);
+      border-color: var(--accent);
+    }
+    /* Drag & Drop Sortable Styles */
+    .sortable-ghost {
+      opacity: 0.25;
+      border: 2px dashed var(--accent) !important;
+      background: rgba(56, 139, 253, 0.1) !important;
+    }
+    .sortable-chosen {
+      box-shadow: 0 10px 30px rgba(0,0,0,0.8);
+      border-color: var(--accent);
+      transform: scale(1.02);
+      z-index: 30;
+    }
+    .sortable-drag {
+      opacity: 0.9;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <div id="cdpDot" class="status-dot" title="Stream Bridge Status"></div>
+      <span>Nest &amp; onn. Live Dashboard</span>
+      <span id="summaryPill" class="summary-pill">Connecting...</span>
+    </div>
+    <div class="controls">
+      <button id="hideOfflineBtn" tabindex="0" onclick="toggleHideOffline()">Hide Offline</button>
+      <select id="layoutSelect" tabindex="0" onchange="changeLayout(this.value)">
+        <option value="auto">Layout: Auto</option>
+        <option value="cols-2">Layout: 2 Columns</option>
+        <option value="cols-3" selected>Layout: 3 Columns</option>
+        <option value="cols-4">Layout: 4 Columns</option>
+      </select>
+      <button id="resetOrderBtn" tabindex="0" onclick="resetCameraOrder()" title="Reset cameras back to original default order">Reset Order</button>
+      <button id="retryAllBtn" tabindex="0" onclick="retryCamera('all')">Retry Disconnected</button>
+      <button id="fullscreenBtn" tabindex="0" onclick="toggleFullscreen()">Fullscreen</button>
+    </div>
+  </header>
+
+  <main id="grid" class="grid cols-3"></main>
+
+  <script>
+    let cameras = [];
+    let hideOffline = localStorage.getItem('cam_dashboard_hide_offline') === 'true';
+    let focusedId = null;
+    let ws = null;
+    let reconnectTimer = null;
+    let savedOrder = JSON.parse(localStorage.getItem('cam_dashboard_order') || '[]');
+    const lastFrameAtClient = new Map();
+    const renderedIds = new Set();
+    let sortableInstance = null;
+
+    function saveCameraOrder() {
+      const grid = document.getElementById('grid');
+      const order = Array.from(grid.children)
+        .map(el => parseInt(el.dataset.id, 10))
+        .filter(n => !isNaN(n));
+      savedOrder = order;
+      localStorage.setItem('cam_dashboard_order', JSON.stringify(order));
+    }
+
+    function resetCameraOrder() {
+      localStorage.removeItem('cam_dashboard_order');
+      savedOrder = [];
+      const grid = document.getElementById('grid');
+      const cards = Array.from(grid.children);
+      cards.sort((a, b) => parseInt(a.dataset.id, 10) - parseInt(b.dataset.id, 10));
+      cards.forEach(card => grid.appendChild(card));
+    }
+
+    function sortCamerasBySavedOrder(list) {
+      if (!savedOrder || savedOrder.length === 0) return list;
+      const orderMap = new Map();
+      savedOrder.forEach((id, idx) => orderMap.set(id, idx));
+      return list.slice().sort((a, b) => {
+        const orderA = orderMap.has(a.id) ? orderMap.get(a.id) : 1000 + a.id;
+        const orderB = orderMap.has(b.id) ? orderMap.get(b.id) : 1000 + b.id;
+        return orderA - orderB;
+      });
+    }
+
+    function toggleHideOffline() {
+      hideOffline = !hideOffline;
+      localStorage.setItem('cam_dashboard_hide_offline', hideOffline ? 'true' : 'false');
+      document.getElementById('hideOfflineBtn').classList.toggle('active', hideOffline);
+      renderGrid();
+    }
+
+    function changeLayout(val) {
+      const grid = document.getElementById('grid');
+      grid.className = 'grid ' + (val === 'auto' ? '' : val);
+    }
+
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      } else {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+
+    function setFocus(id) {
+      focusedId = (focusedId === id) ? null : id;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'focus', id: focusedId }));
+      }
+      if (sortableInstance) {
+        sortableInstance.option('disabled', focusedId !== null);
+      }
+      renderGrid();
+    }
+
+    let isRetryingAll = false;
+    function retryCamera(id, ev) {
+      if (ev) ev.stopPropagation();
+      const btn = id === 'all' ? document.getElementById('retryAllBtn') : null;
+      let reloadParam = '';
+      if (btn) {
+        if (isRetryingAll) {
+          reloadParam = '&reload=1';
+          btn.textContent = '🔄 Full Reload...';
+        } else {
+          isRetryingAll = true;
+          btn.textContent = '⏳ Retrying...';
+          btn.style.borderColor = '#eab308';
+          btn.style.boxShadow = '0 0 16px rgba(234, 179, 8, 0.8)';
+          setTimeout(() => {
+            btn.textContent = '✓ Retrying Feeds';
+            setTimeout(() => {
+              btn.textContent = 'Retry Disconnected';
+              btn.style.borderColor = '';
+              btn.style.boxShadow = '';
+              isRetryingAll = false;
+            }, 3000);
+          }, 1500);
+        }
+      }
+
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'retry', id: id, reload: !!reloadParam }));
+      }
+      try {
+        fetch('/api/retry?id=' + encodeURIComponent(id) + reloadParam, { method: 'POST' }).catch(() => {});
+      } catch {}
+    }
+
+    window.addEventListener('keydown', (e) => {
+      // If focused/zoomed into a single camera, Back/Escape/Enter exits zoom
+      if (focusedId !== null) {
+        if (e.key === 'Escape' || e.key === 'Back' || e.key === 'BrowserBack' || e.key === 'GoBack' || e.key === 'Enter') {
+          setFocus(focusedId);
+          e.preventDefault();
+        }
+        return;
+      }
+
+      const activeEl = document.activeElement;
+      const controls = Array.from(document.querySelectorAll('.controls button, .controls select'));
+      const isControl = controls.includes(activeEl);
+
+      const visibleCards = Array.from(document.querySelectorAll('.cam-card'));
+      const cardEl = activeEl && (activeEl.classList.contains('cam-card') ? activeEl : activeEl.closest('.cam-card'));
+      let currIdx = visibleCards.indexOf(cardEl);
+
+      const gridEl = document.getElementById('grid');
+      const gridCols = window.getComputedStyle(gridEl).gridTemplateColumns.split(' ').length || 3;
+
+      if (e.key === 'ArrowUp') {
+        if (cardEl && currIdx < gridCols) {
+          // Move from top row of cards to header buttons
+          e.preventDefault();
+          (document.getElementById('retryAllBtn') || controls[0])?.focus();
+          return;
+        } else if (cardEl && currIdx >= gridCols) {
+          e.preventDefault();
+          visibleCards[currIdx - gridCols]?.focus();
+          return;
+        }
+      } else if (e.key === 'ArrowDown') {
+        if (isControl) {
+          // Move from header buttons down to the first visible card
+          e.preventDefault();
+          if (visibleCards.length > 0) visibleCards[0].focus();
+          return;
+        } else if (cardEl && currIdx + gridCols < visibleCards.length) {
+          e.preventDefault();
+          visibleCards[currIdx + gridCols].focus();
+          return;
+        }
+      } else if (e.key === 'ArrowRight') {
+        if (isControl) {
+          const cIdx = controls.indexOf(activeEl);
+          if (cIdx !== -1 && cIdx < controls.length - 1) {
+            e.preventDefault();
+            controls[cIdx + 1].focus();
+          }
+          return;
+        } else if (cardEl && currIdx < visibleCards.length - 1) {
+          e.preventDefault();
+          visibleCards[currIdx + 1].focus();
+          return;
+        }
+      } else if (e.key === 'ArrowLeft') {
+        if (isControl) {
+          const cIdx = controls.indexOf(activeEl);
+          if (cIdx > 0) {
+            e.preventDefault();
+            controls[cIdx - 1].focus();
+          }
+          return;
+        } else if (cardEl && currIdx > 0) {
+          e.preventDefault();
+          visibleCards[currIdx - 1].focus();
+          return;
+        }
+      } else if (e.key === 'Enter') {
+        if (cardEl && !activeEl.classList.contains('mini-btn')) {
+          const cid = parseInt(cardEl.dataset.id, 10);
+          if (!isNaN(cid)) {
+            setFocus(cid);
+            e.preventDefault();
+          }
+        }
+      }
+    });
+
+    function initSortable() {
+      const grid = document.getElementById('grid');
+      if (typeof Sortable === 'undefined') return;
+      sortableInstance = new Sortable(grid, {
+        animation: 250,
+        handle: '.drag-handle, .cam-name',
+        draggable: '.cam-card',
+        ghostClass: 'sortable-ghost',
+        chosenClass: 'sortable-chosen',
+        dragClass: 'sortable-drag',
+        filter: '.mini-btn',
+        preventOnFilter: true,
+        onEnd: () => {
+          saveCameraOrder();
+        }
+      });
+    }
+
+    function renderGrid() {
+      const grid = document.getElementById('grid');
+      const liveCount = cameras.filter(c => c.status === 'live').length;
+      document.getElementById('summaryPill').textContent = `${liveCount} Live / ${cameras.length} Total`;
+
+      const visible = cameras.filter(c => !hideOffline || c.status === 'live' || focusedId === c.id);
+      const visibleSet = new Set(visible.map(c => c.id));
+
+      // Remove cards no longer in view
+      Array.from(grid.children).forEach(child => {
+        const cid = parseInt(child.dataset.id, 10);
+        if (!visibleSet.has(cid)) {
+          child.remove();
+          renderedIds.delete(cid);
+        }
+      });
+
+      // Sort visible according to saved order
+      const orderedVisible = sortCamerasBySavedOrder(visible);
+
+      orderedVisible.forEach(cam => {
+        let card = document.getElementById('cam-card-' + cam.id);
+        if (!card) {
+          card = document.createElement('div');
+          card.id = 'cam-card-' + cam.id;
+          card.className = 'cam-card';
+          card.dataset.id = cam.id;
+          card.tabIndex = 0;
+          grid.appendChild(card);
+          renderedIds.add(cam.id);
+        }
+
+        card.tabIndex = focusedId !== null ? -1 : 0;
+        card.classList.toggle('focused', focusedId === cam.id);
+
+        const isLive = cam.status === 'live';
+        const resLabel = cam.width && cam.height ? `${cam.width}x${cam.height}` : '';
+        const fpsLabel = cam.fps ? `${cam.fps} fps` : '';
+
+        let canvasEl = card.querySelector('canvas');
+        if (isLive && !canvasEl) {
+          card.innerHTML = `
+            <canvas id="cam-canvas-${cam.id}"></canvas>
+            <div class="cam-overlay-top">
+              <div class="cam-title-group">
+                <span class="drag-handle" title="Drag to reorder feed">⠿</span>
+                <span class="cam-name"></span>
+              </div>
+              <div class="badges"></div>
+            </div>
+            <div class="cam-overlay-bottom">
+              <button class="mini-btn" onclick="retryCamera(${cam.id}, event)">Reconnect</button>
+            </div>
+          `;
+          card.querySelector('canvas').onclick = () => setFocus(cam.id);
+        } else if (!isLive && canvasEl) {
+          card.innerHTML = '';
+          canvasEl = null;
+        }
+
+        if (!isLive && !card.querySelector('.cam-placeholder')) {
+          card.innerHTML = `
+            <div class="cam-overlay-top">
+              <div class="cam-title-group">
+                <span class="drag-handle" title="Drag to reorder feed">⠿</span>
+                <span class="cam-name"></span>
+              </div>
+              <div class="badges"></div>
+            </div>
+            <div class="cam-placeholder">
+              <div>Camera is currently ${cam.status}</div>
+              <button class="mini-btn" tabindex="0" onclick="retryCamera(${cam.id}, event)">Retry Stream</button>
+            </div>
+          `;
+          card.onclick = () => setFocus(cam.id);
+        }
+
+        const nameEl = card.querySelector('.cam-name');
+        if (nameEl) nameEl.textContent = cam.name;
+
+        updateBadges(card, cam, resLabel, fpsLabel);
+      });
+
+      if (!sortableInstance) {
+        initSortable();
+      }
+    }
+
+    function updateBadges(card, cam, resLabel, fpsLabel) {
+      const badgesEl = card.querySelector('.badges');
+      if (!badgesEl) return;
+
+      const lastReceived = lastFrameAtClient.get(cam.id) || 0;
+      const isStale = cam.status === 'live' && lastReceived > 0 && (Date.now() - lastReceived > 5000);
+
+      badgesEl.innerHTML = `
+        ${resLabel ? `<span class="badge meta">${resLabel}</span>` : ''}
+        ${fpsLabel && !isStale ? `<span class="badge meta">${fpsLabel}</span>` : ''}
+        ${isStale ? `<span class="badge stale">BUFFERING</span>` : `<span class="badge ${cam.status}">${cam.status}</span>`}
+      `;
+    }
+
+    // Connect binary WebSocket
+    function connectWs() {
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${proto}//${location.host}/ws`;
+
+      ws = new WebSocket(wsUrl);
+      ws.binaryType = 'arraybuffer';
+
+      ws.onopen = () => {
+        document.getElementById('cdpDot').classList.remove('disconnected');
+      };
+
+      ws.onmessage = async (event) => {
+        // 1. Binary video frame
+        if (event.data instanceof ArrayBuffer) {
+          const view = new Uint8Array(event.data);
+          if (view.length < 2) return;
+          const camId = view[0];
+          const jpegBytes = event.data.slice(1);
+          lastFrameAtClient.set(camId, Date.now());
+
+          const canvas = document.getElementById('cam-canvas-' + camId);
+          if (!canvas) return;
+
+          const blob = new Blob([jpegBytes], { type: 'image/jpeg' });
+          if (window.createImageBitmap) {
+            try {
+              const bmp = await createImageBitmap(blob);
+              if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+                canvas.width = bmp.width;
+                canvas.height = bmp.height;
+              }
+              const ctx = canvas.getContext('2d', { alpha: false });
+              ctx.drawImage(bmp, 0, 0);
+              bmp.close(); // Immediate GPU memory cleanup
+            } catch {}
+          } else {
+            // Fallback for older browsers
+            let img = canvas._imgFallback;
+            if (!img) {
+              img = new Image();
+              canvas._imgFallback = img;
+              img.onload = () => {
+                if (canvas.width !== img.width || canvas.height !== img.height) {
+                  canvas.width = img.width;
+                  canvas.height = img.height;
+                }
+                canvas.getContext('2d').drawImage(img, 0, 0);
+              };
+            }
+            img.src = URL.createObjectURL(blob);
+          }
+          return;
+        }
+
+        // 2. Text status update
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'status') {
+            document.getElementById('cdpDot').classList.toggle('disconnected', !msg.cdpConnected);
+            cameras = msg.cameras || [];
+            renderGrid();
+          }
+        } catch {}
+      };
+
+      ws.onclose = () => {
+        document.getElementById('cdpDot').classList.add('disconnected');
+        reconnectTimer = setTimeout(connectWs, 1500);
+      };
+
+      ws.onerror = () => {
+        try { ws.close(); } catch {}
+      };
+    }
+
+    setInterval(() => {
+      const now = Date.now();
+      cameras.forEach(cam => {
+        if (cam.status !== 'live') return;
+        const last = lastFrameAtClient.get(cam.id);
+        const card = document.getElementById('cam-card-' + cam.id);
+        if (card && last) {
+          const resLabel = cam.width && cam.height ? `${cam.width}x${cam.height}` : '';
+          const fpsLabel = cam.fps ? `${cam.fps} fps` : '';
+          updateBadges(card, cam, resLabel, fpsLabel);
+
+          if (now - last > 15000 && !cam._autoRetried) {
+            cam._autoRetried = true;
+            retryCamera(cam.id);
+            setTimeout(() => { cam._autoRetried = false; }, 10000);
+          }
+        }
+      });
+    }, 1000);
+
+    // Auto-focus Retry Disconnected button on startup for TV remote ease
+    setTimeout(() => {
+      document.getElementById('retryAllBtn')?.focus();
+    }, 500);
+
+    document.getElementById('hideOfflineBtn').classList.toggle('active', hideOffline);
+    connectWs();
+  </script>
+</body>
+</html>
