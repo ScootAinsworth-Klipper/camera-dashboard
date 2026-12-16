@@ -330,7 +330,7 @@ const INJECT_SCRIPT_GRID = `
       if (!v || v.videoWidth === 0 || v.readyState < 2) return;
 
       const isFocused = Array.isArray(cfg.focusedCamIds) && cfg.focusedCamIds.includes(idx);
-      const minInterval = isFocused ? 95 : 450;
+      const minInterval = isFocused ? 110 : 850;
       const last = lastCaptureTimes.get(idx) || 0;
       if (now - last < minInterval) return;
       lastCaptureTimes.set(idx, now);
@@ -1058,7 +1058,7 @@ const THERMO_READ_EXPR = `(() => {
 
 async function refreshThermostatCache() {
   setGridCapturePaused(true);
-  await new Promise((r) => setTimeout(r, 150));
+  await new Promise((r) => setTimeout(r, 500));
   try {
     const r = await evalDevicesTab(THERMO_READ_EXPR);
     const val = r?.result?.value;
@@ -1126,7 +1126,7 @@ async function evalDevicesTab(expression) {
       .then(async (body) => {
         const mode = String(body.mode || '').toLowerCase();
         setGridCapturePaused(true);
-        await new Promise((r) => setTimeout(r, 150));
+        await new Promise((r) => setTimeout(r, 500));
         try {
           await evalDevicesTab(`(() => {
             const btn = document.querySelector('button[aria-label="Open thermostat modes menu"]');

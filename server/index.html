@@ -1370,10 +1370,20 @@
       }
     }
 
+    let lastThermoData = null;
+    try {
+      const cachedThermo = JSON.parse(localStorage.getItem('cam_thermo_cache') || 'null');
+      if (cachedThermo && cachedThermo.ok) {
+        lastThermoData = cachedThermo;
+      }
+    } catch {}
+
     function renderThermostatState(data) {
       const box = document.getElementById('thermoBox');
       const sub = document.getElementById('thermoSub');
       if (!data || !data.ok) return;
+      lastThermoData = data;
+      try { localStorage.setItem('cam_thermo_cache', JSON.stringify(data)); } catch {}
       box.style.display = 'flex';
       const target = data.high ? `${data.low}°–${data.high}°` : (data.low ? `${data.low}°` : '--');
       const indoor = data.indoor ? `Indoor ${data.indoor}°` : '';
@@ -1382,13 +1392,17 @@
         btn.classList.toggle('active', data.mode && btn.dataset.mode === data.mode);
       });
     }
+    if (lastThermoData) renderThermostatState(lastThermoData);
 
     async function loadThermostat() {
       try {
         const res = await fetch('/api/googlehome/thermostat');
         const data = await res.json();
-        renderThermostatState(data);
-      } catch {}
+        if (data && data.ok) renderThermostatState(data);
+        else if (lastThermoData) renderThermostatState(lastThermoData);
+      } catch {
+        if (lastThermoData) renderThermostatState(lastThermoData);
+      }
     }
 
     async function adjustThermostat(delta) {
@@ -1401,7 +1415,7 @@
           body: JSON.stringify({ delta }),
         });
         const data = await res.json();
-        if (data && data.ok) renderThermostatState(data);
+        if (res.ok && data && data.ok) renderThermostatState(data);
         else await loadThermostat();
       } catch {
         await loadThermostat();
@@ -1418,7 +1432,7 @@
           body: JSON.stringify({ mode }),
         });
         const data = await res.json();
-        if (data && data.ok) renderThermostatState(data);
+        if (res.ok && data && data.ok) renderThermostatState(data);
         else await loadThermostat();
       } catch {
         await loadThermostat();
