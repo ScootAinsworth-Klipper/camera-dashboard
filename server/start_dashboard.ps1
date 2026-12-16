@@ -55,5 +55,14 @@ Start-Process -FilePath $edge -ArgumentList @(
 Start-Sleep -Seconds 3
 Set-Location "C:\Camera-Dashboard"
 $nodeProc = Start-Process -FilePath "node" -ArgumentList "C:\Camera-Dashboard\server.js" -RedirectStandardOutput "C:\Camera-Dashboard\server.log" -RedirectStandardError "C:\Camera-Dashboard\server_err.log" -WindowStyle Hidden -PassThru
-try { $nodeProc.PriorityClass = 'High' } catch {}
+try { $nodeProc.PriorityClass = 'AboveNormal' } catch {}
+
+# Cap Edge to BelowNormal priority and cores 2 & 3 (0x0C = 50% max CPU) so Jellyfin/RDP always have cores 0 & 1 free
+Start-Sleep -Seconds 5
+Get-Process msedge -ErrorAction SilentlyContinue | ForEach-Object {
+  try {
+    $_.PriorityClass = 'BelowNormal'
+    $_.ProcessorAffinity = [IntPtr]0x0C
+  } catch {}
+}
 
