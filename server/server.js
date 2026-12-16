@@ -1025,6 +1025,9 @@ const server = http.createServer((req, res) => {
   }
 
 async function evalDevicesTab(expression) {
+  if (devicesSessionId && cdpWs && cdpWs.readyState === WebSocket.OPEN) {
+    return cdpCall(devicesSessionId, 'Runtime.evaluate', { expression, returnByValue: true });
+  }
   const tabs = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
   let t = tabs.find((x) => x.type === 'page' && x.url.includes('/devices'));
   if (!t) {
