@@ -447,16 +447,10 @@ async function connectToChromeCdp() {
       gridTab = await newRes.json();
     }
 
-    // Ensure Devices tab exists (for Nest Thermostat / Google Home devices)
-    let devicesTab = tabs.find((t) => t.type === 'page' && t.url.includes('/devices'));
-    if (!devicesTab) {
-      const devRes = await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?${encodeURIComponent(DEVICES_URL)}`, { method: 'PUT' });
-      devicesTab = await devRes.json();
-    }
-
-    // Close any extra tabs (excluding /cameras/grid and /devices)
+    // Close any extra tabs (excluding /cameras/grid)
+    let devicesTab = null;
     for (const t of tabs) {
-      if (t.type === 'page' && t.id !== gridTab.id && (!devicesTab || t.id !== devicesTab.id) && !t.url.includes('/cameras/grid') && !t.url.includes('/devices')) {
+      if (t.type === 'page' && t.id !== gridTab.id && !t.url.includes('/cameras/grid')) {
         try { fetch(`http://127.0.0.1:${CDP_PORT}/json/close/${t.id}`); } catch {}
       }
     }
@@ -1073,30 +1067,94 @@ async function refreshThermostatCache() {
 setTimeout(refreshThermostatCache, 12000);
 setInterval(refreshThermostatCache, 45000);
 
-async function evalDevicesTab(expression) {
-  const tabs = await (await fetch(`http://127.0.0.1:9223/json/list`)).json();
-  let t = tabs.find((x) => x.type === 'page' && x.url.includes('/devices'));
-  if (!t) {
-    const created = await fetch(`http://127.0.0.1:9223/json/new?${encodeURIComponent(DEVICES_URL)}`, { method: 'PUT' });
-    t = await created.json();
-    await new Promise((r) => setTimeout(r, 4000));
-  }
-  if (!t || !t.webSocketDebuggerUrl) throw new Error('Devices tab unavailable');
+let devices9223Ws = null;
+let devices9223Connecting = null;
+let devices9223CallId = 1;
+const devices9223Pending = new Map();
+
+function fetch9223Json(apiPath, method = 'GET') {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(t.webSocketDebuggerUrl);
-    const timer = setTimeout(() => { try { ws.close(); } catch {} reject(new Error('Devices tab eval timeout')); }, 10000);
-    ws.on('open', () => {
-      ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
-    });
-    ws.on('message', (raw) => {
-      const m = JSON.parse(raw.toString());
-      if (m.id === 1) {
-        clearTimeout(timer);
-        try { ws.close(); } catch {}
-        resolve(m.result);
+    const req = http.request(
+      { hostname: '127.0.0.1', port: 9223, path: apiPath, method, agent: false, timeout: 3000, headers: { Connection: 'close' } },
+      (res) => {
+        let data = '';
+        res.on('data', (c) => (data += c));
+        res.on('end', () => {
+          try { resolve(JSON.parse(data)); } catch (e) { reject(e); }
+        });
       }
+    );
+    req.on('timeout', () => req.destroy(new Error('9223 HTTP timeout')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+async function getDevices9223Ws() {
+  if (devices9223Ws && devices9223Ws.readyState === WebSocket.OPEN) return devices9223Ws;
+  if (devices9223Connecting) return devices9223Connecting;
+  devices9223Connecting = (async () => {
+    const tabs = await fetch9223Json('/json/list');
+    let t = tabs.find((x) => x.type === 'page' && x.url.includes('/devices'));
+    if (!t) {
+      t = await fetch9223Json(`/json/new?${encodeURIComponent(DEVICES_URL)}`, 'PUT');
+      await new Promise((r) => setTimeout(r, 4000));
+    }
+    if (!t || !t.webSocketDebuggerUrl) throw new Error('Devices tab unavailable');
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(t.webSocketDebuggerUrl);
+      const openTimer = setTimeout(() => { try { ws.close(); } catch {} reject(new Error('Devices WS open timeout')); }, 5000);
+      ws.on('open', () => {
+        clearTimeout(openTimer);
+        devices9223Ws = ws;
+        resolve(ws);
+      });
+      ws.on('message', (raw) => {
+        try {
+          const m = JSON.parse(raw.toString());
+          if (m.id && devices9223Pending.has(m.id)) {
+            const { resolve: res, reject: rej, timer } = devices9223Pending.get(m.id);
+            clearTimeout(timer);
+            devices9223Pending.delete(m.id);
+            if (m.error) rej(new Error(m.error.message || 'CDP Error'));
+            else res(m.result);
+          }
+        } catch {}
+      });
+      ws.on('close', () => {
+        if (devices9223Ws === ws) devices9223Ws = null;
+        for (const [id, p] of devices9223Pending.entries()) {
+          clearTimeout(p.timer);
+          p.reject(new Error('Devices WS closed'));
+          devices9223Pending.delete(id);
+        }
+      });
+      ws.on('error', (e) => {
+        clearTimeout(openTimer);
+        if (devices9223Ws === ws) devices9223Ws = null;
+        reject(e);
+      });
     });
-    ws.on('error', (e) => { clearTimeout(timer); reject(e); });
+  })();
+  try {
+    return await devices9223Connecting;
+  } finally {
+    devices9223Connecting = null;
+  }
+}
+
+async function evalDevicesTab(expression) {
+  const ws = await getDevices9223Ws();
+  const id = devices9223CallId++;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      devices9223Pending.delete(id);
+      try { ws.close(); } catch {}
+      devices9223Ws = null;
+      reject(new Error('Devices tab eval timeout'));
+    }, 8000);
+    devices9223Pending.set(id, { resolve, reject, timer });
+    ws.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true } }));
   });
 }
 
@@ -1122,6 +1180,7 @@ async function evalDevicesTab(expression) {
     readJsonBody(req)
       .then(async (body) => {
         const mode = String(body.mode || '').toLowerCase();
+        console.log('[THERMO] Switching mode to:', mode);
         setGridCapturePaused(true);
         await new Promise((r) => setTimeout(r, 500));
         try {
@@ -1165,6 +1224,7 @@ async function evalDevicesTab(expression) {
           })()`;
           const state = await evalDevicesTab(readExpr);
           const val = state?.result?.value || { ok: true };
+          console.log('[THERMO] Mode result:', JSON.stringify(val));
           if (val && val.ok && val.low != null) thermostatCache = val;
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(val));
