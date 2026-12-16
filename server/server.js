@@ -237,10 +237,12 @@ function pushJpegFrame(camId, base64Jpeg, customMeta) {
 
 let camIdleStopTimer = null;
 let camEdgeStarting = false;
+let camEdgeStartedAt = 0;
 
 function ensureCameraEdgeRunning() {
   if (process.platform !== 'win32' || cdpConnected || cdpWs || camEdgeStarting) return;
   camEdgeStarting = true;
+  camEdgeStartedAt = Date.now();
   const psCmd = `
     $running = Get-NetTCPConnection -LocalPort 9222 -State Listen -ErrorAction SilentlyContinue
     if (-not $running) {
@@ -1682,5 +1684,22 @@ server.listen(PORT, '0.0.0.0', () => {
   connectToChromeCdp();
   setTimeout(sampleSystemStats, 2000);
   setInterval(sampleSystemStats, 30000);
+  // Self-healing watchdog: recycle 9222 Edge if all live cameras stall >45s while viewers are active, or if free RAM < 320MB
+  setInterval(() => {
+    if (totalActiveViewers() === 0 || !cdpConnected || camEdgeStarting) return;
+    if (Date.now() - camEdgeStartedAt < 45000) return;
+    const liveCams = Array.from(cameras.values()).filter((c) => c.status === 'live');
+    if (liveCams.length === 0) return;
+    const newestFrame = Math.max(...liveCams.map((c) => c.lastFrameAt || 0));
+    const stalled = newestFrame > 0 && (Date.now() - newestFrame > 45000);
+    const lowRam = systemStats && systemStats.freeMb < 320;
+    if (stalled || lowRam) {
+      console.log(`[Watchdog] Recycling 9222 Edge (stalled=${stalled}, lowRam=${lowRam})`);
+      stopCameraEdge();
+      setTimeout(() => {
+        if (totalActiveViewers() > 0) ensureCameraEdgeRunning();
+      }, 2500);
+    }
+  }, 15000);
 });
 

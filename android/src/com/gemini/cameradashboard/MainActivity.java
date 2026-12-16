@@ -72,9 +72,10 @@ public class MainActivity extends Activity {
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request.isForMainFrame()) {
                     String errorHtml = "<html><body style='background:#0d1117;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;font-family:sans-serif;'>"
-                            + "<h2>Cannot connect to Pi Camera Dashboard</h2>"
-                            + "<p style='color:#94a3b8;'>Ensure Raspberry Pi (192.168.1.82) is powered on.</p>"
-                            + "<button onclick='location.reload()' style='background:#0284c7;color:#fff;border:none;padding:12px 24px;border-radius:6px;font-size:16px;cursor:pointer;margin-top:16px;'>Retry Connection</button>"
+                            + "<h2>Reconnecting to Camera Dashboard...</h2>"
+                            + "<p style='color:#94a3b8;'>Waiting for server at " + DASHBOARD_URL + "</p>"
+                            + "<button onclick=\"location.replace('" + DASHBOARD_URL + "')\" style='background:#0284c7;color:#fff;border:none;padding:12px 24px;border-radius:6px;font-size:16px;cursor:pointer;margin-top:16px;'>Retry Now</button>"
+                            + "<script>setTimeout(function(){ location.replace('" + DASHBOARD_URL + "'); }, 4000);</script>"
                             + "</body></html>";
                     view.loadDataWithBaseURL(null, errorHtml, "text/html", "utf-8", null);
                 }
