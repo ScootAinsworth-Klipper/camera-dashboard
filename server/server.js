@@ -382,7 +382,7 @@ const INJECT_SCRIPT_GRID = `
       lastCaptureTimes.set(idx, now);
 
       const aspect = v.videoWidth / v.videoHeight;
-      const targetW = isFocused ? Math.min(1280, v.videoWidth) : Math.min(480, v.videoWidth);
+      const targetW = isFocused ? Math.min(1280, v.videoWidth) : Math.min(384, v.videoWidth);
       const targetH = Math.round(targetW / aspect);
       const { c, ctx } = getCanvas(targetW, targetH);
       ctx.drawImage(v, 0, 0, targetW, targetH);
@@ -396,7 +396,7 @@ const INJECT_SCRIPT_GRID = `
 
   window.__camIntervals.push(setInterval(scanCameras, 2000));
   window.__camIntervals.push(setInterval(autoKeepAlive, 5000));
-  window.__camIntervals.push(setInterval(captureLoop, 60));
+  window.__camIntervals.push(setInterval(captureLoop, 250));
   scanCameras();
   return 'installed-grid';
 })();
@@ -417,7 +417,7 @@ const INJECT_SCRIPT_HUB = `
     if (!cfg.active) return;
 
     const isFocused = Array.isArray(cfg.focusedCamIds) && cfg.focusedCamIds.includes(6);
-    const minInterval = isFocused ? 95 : 300;
+    const minInterval = isFocused ? 110 : 850;
     const now = performance.now();
     if (now - lastTime < minInterval) return;
     lastTime = now;
