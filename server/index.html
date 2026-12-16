@@ -558,11 +558,19 @@
 </head>
 <body>
   <div id="ptrPill">&#8595; Pull down to refresh</div>
+  <div id="sysModal" style="display:none; position:fixed; top:58px; left:16px; z-index:500; width:340px; max-height:70vh; overflow:auto; background:#10141d; border:1px solid var(--border); border-radius:10px; padding:12px; box-shadow:0 12px 32px rgba(0,0,0,0.7); font-size:12px;">
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+      <b style="color:#e6edf3;">Media Server Monitor (192.168.1.199)</b>
+      <button class="mini-btn" onclick="toggleSysModal()">Close</button>
+    </div>
+    <div id="sysModalBody" style="color:var(--muted); line-height:1.5;">Loading...</div>
+  </div>
   <header>
     <div class="brand">
       <div id="cdpDot" class="status-dot" title="Stream Bridge Status"></div>
       <span>Nest &amp; onn. Live Dashboard</span>
       <span id="summaryPill" class="summary-pill">Connecting...</span>
+      <span id="sysPill" class="summary-pill" style="cursor:pointer;" onclick="toggleSysModal()" title="Media Server Resource Monitor">Server: --</span>
     </div>
     <div class="controls">
       <div class="view-pill-group">
@@ -1446,8 +1454,44 @@
       setSmartMode(smartMode);
       loadThermostat();
       setInterval(loadThermostat, 20000);
+      loadSystemStats();
+      setInterval(loadSystemStats, 30000);
       await refreshSmartThings(false);
     })();
+
+    let sysDataCache = null;
+    function toggleSysModal() {
+      const m = document.getElementById('sysModal');
+      m.style.display = m.style.display === 'none' ? 'block' : 'none';
+      if (m.style.display === 'block') renderSysModal();
+    }
+    function renderSysModal() {
+      const body = document.getElementById('sysModalBody');
+      if (!sysDataCache || !sysDataCache.current) { body.textContent = 'No samples yet...'; return; }
+      const c = sysDataCache.current;
+      const hist = sysDataCache.history || [];
+      const minFree = hist.length ? Math.min(...hist.map(x => x.freeMb)) : c.freeMb;
+      const maxEdge = hist.length ? Math.max(...hist.map(x => x.edgeMb)) : c.edgeMb;
+      const rows = hist.slice(-10).reverse().map(x => {
+        const t = new Date(x.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        return `<div>${t} — CPU ${x.cpuPct}% · Free ${(x.freeMb/1024).toFixed(1)}GB · Edge ${(x.edgeMb/1024).toFixed(2)}GB · Node ${x.nodeMb}MB</div>`;
+      }).join('');
+      body.innerHTML = `<div style="color:#79c0ff;margin-bottom:6px;">Now: CPU ${c.cpuPct}% · Free ${(c.freeMb/1024).toFixed(1)}/${(c.totalMb/1024).toFixed(1)}GB · Edge ${(c.edgeMb/1024).toFixed(2)}GB · Node ${c.nodeMb}MB<br>1h Min Free: ${(minFree/1024).toFixed(1)}GB · Peak Edge: ${(maxEdge/1024).toFixed(2)}GB</div>${rows}`;
+    }
+    async function loadSystemStats() {
+      try {
+        const res = await fetch('/api/system');
+        const data = await res.json();
+        sysDataCache = data;
+        const c = data?.current;
+        const pill = document.getElementById('sysPill');
+        if (c && pill) {
+          pill.textContent = `CPU ${c.cpuPct}% · Free ${(c.freeMb/1024).toFixed(1)}GB · Edge ${(c.edgeMb/1024).toFixed(1)}GB`;
+          pill.style.color = c.freeMb < 900 ? '#f85149' : (c.freeMb < 1500 ? '#d29922' : '#8b949e');
+        }
+        if (document.getElementById('sysModal')?.style.display === 'block') renderSysModal();
+      } catch {}
+    }
 
     // Global Pull-to-Refresh across any screen (Header, Grid, Custom Home, Fullscreen Cam, SmartThings)
     (() => {

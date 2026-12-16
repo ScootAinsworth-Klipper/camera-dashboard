@@ -1,6 +1,7 @@
 ﻿const http = require('http');
 const https = require('https');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
@@ -960,6 +961,12 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (url.pathname === '/api/system') {
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
+    res.end(JSON.stringify({ current: systemStats, history: systemHistory }));
+    return;
+  }
+
   if (url.pathname === '/api/events') {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -1064,6 +1071,55 @@ async function refreshThermostatCache() {
     setGridCapturePaused(false);
   }
 }
+let systemStats = null;
+const systemHistory = [];
+let prevCpuTimes = os.cpus().map((c) => ({ ...c.times }));
+
+function getCpuPercent() {
+  const cur = os.cpus();
+  let idleDiff = 0;
+  let totalDiff = 0;
+  cur.forEach((c, i) => {
+    const prev = prevCpuTimes[i] || c.times;
+    const idle = c.times.idle - prev.idle;
+    const total = (c.times.user - prev.user) + (c.times.nice - prev.nice) + (c.times.sys - prev.sys) + (c.times.irq - prev.irq) + idle;
+    idleDiff += Math.max(0, idle);
+    totalDiff += Math.max(0, total);
+    prevCpuTimes[i] = { ...c.times };
+  });
+  return totalDiff > 0 ? Math.round((1 - idleDiff / totalDiff) * 100) : 0;
+}
+
+function getEdgeRamMb() {
+  return new Promise((resolve) => {
+    if (process.platform !== 'win32') return resolve(0);
+    execFile('tasklist', ['/FI', 'IMAGENAME eq msedge.exe', '/FO', 'CSV', '/NH'], { timeout: 3000 }, (err, stdout) => {
+      if (err || !stdout) return resolve(0);
+      let totalKb = 0;
+      for (const line of stdout.split(/\r?\n/)) {
+        const m = line.match(/"([\d,]+)\s*K"\s*$/i);
+        if (m) totalKb += parseInt(m[1].replace(/,/g, ''), 10) || 0;
+      }
+      resolve(Math.round(totalKb / 1024));
+    });
+  });
+}
+
+async function sampleSystemStats() {
+  const cpuPct = getCpuPercent();
+  const totalMb = Math.round(os.totalmem() / (1024 * 1024));
+  const freeMb = Math.round(os.freemem() / (1024 * 1024));
+  const nodeMb = Math.round(process.memoryUsage().rss / (1024 * 1024));
+  const edgeMb = await getEdgeRamMb();
+  const entry = { ts: Date.now(), cpuPct, totalMb, freeMb, usedMb: totalMb - freeMb, edgeMb, nodeMb };
+  systemStats = entry;
+  systemHistory.push(entry);
+  if (systemHistory.length > 120) systemHistory.shift();
+}
+setTimeout(sampleSystemStats, 3000);
+setInterval(sampleSystemStats, 30000);
+
+// Warm SmartThings cache? (handled above)
 setTimeout(refreshThermostatCache, 12000);
 setInterval(refreshThermostatCache, 45000);
 
