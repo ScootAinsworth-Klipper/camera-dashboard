@@ -1074,13 +1074,10 @@ setTimeout(refreshThermostatCache, 12000);
 setInterval(refreshThermostatCache, 45000);
 
 async function evalDevicesTab(expression) {
-  if (devicesSessionId && cdpWs && cdpWs.readyState === WebSocket.OPEN) {
-    return cdpCall(devicesSessionId, 'Runtime.evaluate', { expression, returnByValue: true });
-  }
-  const tabs = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)).json();
+  const tabs = await (await fetch(`http://127.0.0.1:9223/json/list`)).json();
   let t = tabs.find((x) => x.type === 'page' && x.url.includes('/devices'));
   if (!t) {
-    const created = await fetch(`http://127.0.0.1:${CDP_PORT}/json/new?${encodeURIComponent(DEVICES_URL)}`, { method: 'PUT' });
+    const created = await fetch(`http://127.0.0.1:9223/json/new?${encodeURIComponent(DEVICES_URL)}`, { method: 'PUT' });
     t = await created.json();
     await new Promise((r) => setTimeout(r, 4000));
   }
