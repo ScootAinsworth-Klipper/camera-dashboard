@@ -964,8 +964,10 @@ const server = http.createServer((req, res) => {
   }
 
   if (url.pathname === '/api/system') {
-    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
-    res.end(JSON.stringify({ current: systemStats, history: systemHistory }));
+    (systemStats ? Promise.resolve() : sampleSystemStats()).then(() => {
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
+      res.end(JSON.stringify({ current: systemStats, history: systemHistory }));
+    });
     return;
   }
 
@@ -1116,12 +1118,6 @@ async function sampleSystemStats() {
   systemHistory.push(entry);
   if (systemHistory.length > 120) systemHistory.shift();
 }
-setTimeout(sampleSystemStats, 3000);
-setInterval(sampleSystemStats, 30000);
-
-// Warm SmartThings cache? (handled above)
-setTimeout(refreshThermostatCache, 12000);
-setInterval(refreshThermostatCache, 45000);
 
 let devices9223Ws = null;
 let devices9223Connecting = null;
@@ -1630,5 +1626,9 @@ setInterval(() => {
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`Camera Dashboard Server listening on http://0.0.0.0:${PORT}`);
   connectToChromeCdp();
+  setTimeout(sampleSystemStats, 2000);
+  setInterval(sampleSystemStats, 30000);
+  setTimeout(refreshThermostatCache, 12000);
+  setInterval(refreshThermostatCache, 45000);
 });
 
