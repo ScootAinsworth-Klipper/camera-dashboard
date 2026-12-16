@@ -235,8 +235,61 @@ function pushJpegFrame(camId, base64Jpeg, customMeta) {
   }
 }
 
+let camIdleStopTimer = null;
+let camEdgeStarting = false;
+
+function ensureCameraEdgeRunning() {
+  if (process.platform !== 'win32' || cdpConnected || camEdgeStarting) return;
+  camEdgeStarting = true;
+  const psCmd = `
+    $running = Get-NetTCPConnection -LocalPort 9222 -State Listen -ErrorAction SilentlyContinue
+    if (-not $running) {
+      Start-Process -FilePath "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" -ArgumentList @(
+        "--headless=new","--disable-gpu","--remote-debugging-port=9222","--remote-allow-origins=*",
+        "--remote-debugging-address=0.0.0.0","--window-size=1280,1800","--mute-audio",
+        "--disable-extensions","--disable-sync","--disable-background-networking",
+        "--js-flags=--max-old-space-size=512","--disable-background-timer-throttling",
+        "--disable-backgrounding-occluded-windows","--disable-renderer-backgrounding",
+        "--user-data-dir=C:\\Camera-Dashboard\\edge-data","--no-first-run","--no-default-browser-check",
+        "--autoplay-policy=no-user-gesture-required","${GRID_URL}"
+      ) -WindowStyle Hidden
+      Start-Sleep -Seconds 4
+      Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -like '*remote-debugging-port=9222*' -or $_.CommandLine -like '*\\edge-data"*' -or $_.CommandLine -like '*\\edge-data *' } | ForEach-Object {
+        try { (Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue).PriorityClass = 'BelowNormal' } catch {}
+      }
+    }
+  `;
+  execFile('powershell', ['-NoProfile', '-Command', psCmd], { timeout: 15000 }, () => {
+    camEdgeStarting = false;
+    console.log('[Edge9222] Started on demand for active viewer');
+    connectToChromeCdp();
+  });
+}
+
+function stopCameraEdge() {
+  if (process.platform !== 'win32') return;
+  console.log('[Edge9222] No active viewers for 60s; stopping camera Edge to free CPU/RAM');
+  try { if (cdpWs) cdpWs.close(); } catch {}
+  cdpConnected = false;
+  gridSessionId = null;
+  hubSessionId = null;
+  for (const cam of cameras.values()) { cam.status = 'offline'; cam.fps = 0; }
+  broadcastStatus();
+  const psCmd = `Get-CimInstance Win32_Process -Filter "Name='msedge.exe'" | Where-Object { $_.CommandLine -notlike '*edge-data-devices*' -and $_.CommandLine -notlike '*9223*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+  execFile('powershell', ['-NoProfile', '-Command', psCmd], { timeout: 10000 }, () => {});
+}
+
 function syncViewerConfigToPages() {
   const hasAnyViewer = totalActiveViewers() > 0;
+  if (hasAnyViewer) {
+    if (camIdleStopTimer) { clearTimeout(camIdleStopTimer); camIdleStopTimer = null; }
+    ensureCameraEdgeRunning();
+  } else if (!camIdleStopTimer && (cdpConnected || gridSessionId)) {
+    camIdleStopTimer = setTimeout(() => {
+      camIdleStopTimer = null;
+      if (totalActiveViewers() === 0) stopCameraEdge();
+    }, 60000);
+  }
   const focusedCamIds = getFocusedCameraIds();
   const expr = `window.__camBridgeConfig = ${JSON.stringify({
     active: hasAnyViewer,

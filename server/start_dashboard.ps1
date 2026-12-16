@@ -4,33 +4,10 @@ Get-NetTCPConnection -LocalPort 8091 -ErrorAction SilentlyContinue | ForEach-Obj
 Start-Sleep -Seconds 1
 
 $edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
-$dataDir = "C:\Camera-Dashboard\edge-data"
 $devicesDataDir = "C:\Camera-Dashboard\edge-data-devices"
-$gridUrl = "https://home.google.com/home/YOUR_HOME_ID/cameras/grid"
 $devicesUrl = "https://home.google.com/home/YOUR_HOME_ID/devices"
 
-Start-Process -FilePath $edge -ArgumentList @(
-  "--headless=new",
-  "--disable-gpu",
-  "--remote-debugging-port=9222",
-  "--remote-allow-origins=*",
-  "--remote-debugging-address=0.0.0.0",
-  "--window-size=1280,1800",
-  "--mute-audio",
-  "--disable-extensions",
-  "--disable-sync",
-  "--disable-background-networking",
-  "--js-flags=--max-old-space-size=512",
-  "--disable-background-timer-throttling",
-  "--disable-backgrounding-occluded-windows",
-  "--disable-renderer-backgrounding",
-  "--user-data-dir=$dataDir",
-  "--no-first-run",
-  "--no-default-browser-check",
-  "--autoplay-policy=no-user-gesture-required",
-  $gridUrl
-) -WindowStyle Hidden
-
+# Only start lightweight 9223 Edge (/devices for thermostat) at boot; 9222 camera Edge starts on-demand when a dashboard viewer connects!
 Start-Process -FilePath $edge -ArgumentList @(
   "--headless=new",
   "--disable-gpu",
@@ -52,13 +29,12 @@ Start-Process -FilePath $edge -ArgumentList @(
   $devicesUrl
 ) -WindowStyle Hidden
 
-Start-Sleep -Seconds 3
+Start-Sleep -Seconds 2
 Set-Location "C:\Camera-Dashboard"
 $nodeProc = Start-Process -FilePath "node" -ArgumentList "C:\Camera-Dashboard\server.js" -RedirectStandardOutput "C:\Camera-Dashboard\server.log" -RedirectStandardError "C:\Camera-Dashboard\server_err.log" -WindowStyle Hidden -PassThru
 try { $nodeProc.PriorityClass = 'AboveNormal' } catch {}
 
-# Set Edge to BelowNormal priority so Jellyfin/RDP/Windows always get scheduled ahead of Edge
-Start-Sleep -Seconds 5
+Start-Sleep -Seconds 4
 Get-Process msedge -ErrorAction SilentlyContinue | ForEach-Object {
   try { $_.PriorityClass = 'BelowNormal' } catch {}
 }

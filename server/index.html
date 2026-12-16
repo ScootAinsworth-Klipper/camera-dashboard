@@ -1115,6 +1115,17 @@
     document.getElementById('hideOfflineBtn').classList.toggle('active', hideOffline);
     connectWs();
 
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        if (reconnectTimer) clearTimeout(reconnectTimer);
+        if (ws) { try { ws.close(); } catch {} }
+      } else {
+        if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+          connectWs();
+        }
+      }
+    });
+
     // --- SmartThings + Favorites + Custom Home Integration ---
     let stDevices = [];
     let stFavorites = { cameras: [], devices: [], hiddenCameras: [] };
